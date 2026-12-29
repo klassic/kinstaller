@@ -1,0 +1,9 @@
+import bundle.{product}
+import wizard.{showWizard}
+import engine.{install, requiredBytes}
+
+val app = product()
+val payload = Dir#embedded("payload")
+val remover = FileInput#embedded("Uninstall.exe")
+showWizard(app, false, requiredBytes(payload, remover, app), (root, expected, desktop, report) =>
+  install(app, payload, remover, root, expected, desktop, report))

@@ -1,0 +1,34 @@
+import files.{assertNotInUse, deleteFile, deleteFolder, exeFolder, exePath, freeBytes, localAppData, makeFolder, moveNew, pathKind, readBytes, writeNew}
+import std.bytes.{rawText}
+import std.result.{attempt, isErr}
+import std.uuid.{uuid}
+
+def expect(ok: Boolean, fact: String): Unit = if(!ok) __fail(fact)
+
+val root = localAppData() + "\\KInstaller テスト " + uuid()
+val first = root + "\\写真 📷.bin"
+val second = root + "\\移動先.bin"
+val body = repeat(rawText(Array#fromList([0BY, 255BY, 254BY, 127BY, 0BY, 13BY, 10BY])), 330003) + "終"
+
+expect(pathKind(exePath()) == 1 && pathKind(exeFolder()) == 2, "executable path")
+expect(isErr(attempt(() => assertNotInUse(exePath()))), "active executable must not pass preflight")
+expect(pathKind(first) == 0, "absent parent")
+expect(isErr(attempt(() => pathKind(first + "\u0000"))), "reject embedded NUL")
+makeFolder(root)
+expect(pathKind(root) == 2 && freeBytes(root) > 0L, "folder and disk space")
+expect(isErr(attempt(() => makeFolder(root))), "cannot reuse an existing directory")
+writeNew(first, body)
+assertNotInUse(first)
+expect(isErr(attempt(() => readBytes(first, 100))), "bounded read")
+expect(isErr(attempt(() => writeNew(first, "overwrite"))), "cannot overwrite a file")
+expect(isErr(attempt(() => deleteFolder(root))), "cannot remove a populated directory")
+writeNew(second, "")
+expect(readBytes(second) == "", "zero bytes")
+expect(isErr(attempt(() => moveNew(first, second))), "cannot replace during move")
+deleteFile(second)
+moveNew(first, second)
+expect(pathKind(first) == 0 && readBytes(second) == body, "binary survives move and chunk boundaries")
+deleteFile(second)
+deleteFolder(root)
+expect(pathKind(root) == 0, "cleanup")
+println("Windows file operations passed")

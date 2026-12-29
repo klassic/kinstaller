@@ -1,0 +1,32 @@
+name: Windows
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Klassic 0.14.0
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'klassic.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'klassic'
+          Invoke-WebRequest 'https://github.com/klassic/klassic/releases/download/v0.14.0/klassic-v0.14.0-x86_64-pc-windows-msvc.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'f79231bbea49f6bbd402f18f6e7b399fe1edd1326054c1bc88181df9228ac922') {
+            throw 'Unexpected compiler archive digest.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $destination
+          $destination | Out-File $env:GITHUB_PATH -Append
+      - name: Test files, transactions, shortcut and registry handling, and package validation
+        shell: pwsh
+        run: .\test.ps1 -SkipGui
+      - name: Build the sample installer
+        shell: pwsh
+        run: .\build.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HelloKlassic-Windows-x64
+          path: build/HelloKlassic-Setup.exe
+          if-no-files-found: error

@@ -1,0 +1,54 @@
+// Windows shell integration test. Reserve a fresh ID and use the test executable
+// itself as the target. Do not invoke either the application or uninstaller.
+import shell.{registerApp, unregisterApp, hasDesktop, installedPath, registeredHash, registeredVersion}
+import files.{exePath, exeFolder, knownFolder, pathKind, writeNew, readBytes, deleteFile}
+import std.result.{attempt, isErr}
+import std.uuid.{uuid}
+
+val id = "KInstallerTest-" + uuid()
+val name = "動作確認 " + id
+val folder = exeFolder()
+val entry = String#byteSlice(exePath(), String#byteLastIndexOf(exePath(), "\\") + 1, String#byteLength(exePath()))
+val menu = knownFolder(2) + "\\" + name + ".lnk"
+val desk = knownFolder(16) + "\\" + name + ".lnk"
+val renamed = knownFolder(2) + "\\" + name + " 新.lnk"
+val other = "unrelated " + id
+
+assert(installedPath(id) == "")
+assert(registeredHash(id) == "" && registeredVersion(id) == "")
+assert(pathKind(menu) == 0 && pathKind(desk) == 0 && pathKind(renamed) == 0)
+println(id)
+{
+  writeNew(desk, other)
+  assert(isErr(attempt(() => registerApp(id, name, "1", "試験", folder, entry, entry, true, "hash1"))))
+  assert(installedPath(id) == "" && pathKind(menu) == 0 && readBytes(desk) == other)
+  deleteFile(desk)
+
+  registerApp(id, name, "1", "試験", folder, entry, entry, true, "hash1")
+  assert(installedPath(id) == folder && hasDesktop(id))
+  assert(registeredHash(id) == "hash1" && registeredVersion(id) == "1")
+  val link = readBytes(menu)
+  assert(String#byteAt(link, 0) == 76 && readBytes(desk) == link)
+  assert(isErr(attempt(() => unregisterApp(id, folder + "\\other"))))
+
+  // Fail inside the registry transaction after both shortcuts were changed.
+  assert(isErr(attempt(() => registerApp(id, name + " 新", "2", "bad\u0000publisher", folder, entry, entry, false, "hash2"))))
+  assert(installedPath(id) == folder && hasDesktop(id))
+  assert(registeredHash(id) == "hash1" && registeredVersion(id) == "1")
+  assert(readBytes(menu) == link && readBytes(desk) == link && pathKind(renamed) == 0)
+
+  registerApp(id, name, "2", "試験", folder, entry, entry, false, "hash2")
+  assert(registeredHash(id) == "hash2" && registeredVersion(id) == "2")
+  assert(!hasDesktop(id) && pathKind(menu) == 1 && pathKind(desk) == 0)
+  registerApp(id, name + " 新", "3", "試験", folder, entry, entry, false, "hash3")
+  assert(!hasDesktop(id) && pathKind(menu) == 0 && pathKind(desk) == 0 && pathKind(renamed) == 1)
+  deleteFile(renamed)
+  writeNew(renamed, other)
+  unregisterApp(id, folder)
+  assert(installedPath(id) == "" && readBytes(renamed) == other)
+  assert(registeredHash(id) == "" && registeredVersion(id) == "")
+  println("Windows shell integration passed")
+} cleanup {
+  unregisterApp(id, folder)
+  foreach(path in [desk, renamed]) if(pathKind(path) == 1 && readBytes(path) == other) deleteFile(path)
+}

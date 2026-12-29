@@ -1,0 +1,8 @@
+module bundle
+
+import manifest.{Product, parseProduct}
+
+// The staged installer and uninstaller compile the same immutable index.
+// Only the installer also needs a copy of the application.
+def product(): Product =
+  parseProduct(FileInput#embedded("package.txt") + "\n" + FileInput#embedded("index.txt"))

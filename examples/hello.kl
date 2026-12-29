@@ -1,0 +1,16 @@
+import std.gui
+
+val win = window("Hello Klassic", 400).padding(24).spacing(16)
+val greeting = label(win, "こんにちは、世界！").font(22, true)
+val name = textField(win, "").placeholder("あなたの名前")
+val buttons = row(win)
+button(buttons, "閉じる", () => close(win)).minWidth(88)
+spacer(buttons)
+button(buttons, "あいさつする", () => sayHello()).primary()
+
+def sayHello(): Unit = {
+  val who = trim(text(name))
+  greeting.setText(if(who == "") "こんにちは、世界！" else "こんにちは、#{who}さん！")
+}
+
+run()

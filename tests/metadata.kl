@@ -1,0 +1,21 @@
+import manifest
+import std.result.{attempt, isErr}
+
+foreach(bad in ["", ".", "..", "CON", "COM9.exe", "a\\b", "a:b", "a\nb", "a/", "a//b", "NUL .txt", "/foo", "foo/../bar", "test. ", ".kinstaller", "unInstall.Exe", "AUX.xyz", "a?", "a\u0000z"]) {
+  if(validName(bad)) __fail("accepted unsafe file: " + bad)
+}
+assert(validName("日本語 フォルダー/テスト.exe"))
+assert(!validId("-app"))
+assert(validId("org.klassic.Example-2"))
+val sum = digest("abc")
+assert(sum == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+assert(digest("a\u0000b") != digest("a"))
+val source = "test\n日本語\n1.2\nExample\napp.exe\n" + sum + "\tapp.exe"
+val app = parseProduct(source)
+val (got, hash) = parseReceipt(receipt(app, "abc"))
+assert(got.hashes["app.exe"] == sum && hash == sum)
+assert(isErr(attempt(() => parseProduct(source + "\n" + sum + "\tAPP.EXE"))))
+assert(isErr(attempt(() => parseProduct(source + "\n" + sum + "\t../other.exe"))))
+assert(isErr(attempt(() => parseReceipt("damaged"))))
+assert(formatBytes(1048576L) == "1.0 MB")
+println("metadata OK")

@@ -1,0 +1,239 @@
+module shell
+
+import files.{withBuffer, withName, fromWide, knownFolder, pathKind, readBytes, writeNew, deleteFile}
+import std.result.{attempt}
+import std.bytes.{bytesOf}
+import std.hash.{sha256Hex}
+
+// The shell, like std.gui, runs on the main thread.
+extern "shell32.dll" def openTarget(owner: Long, verb: Long, file: Long, args: Long, cwd: Long, show: Int): Long = "ShellExecuteW"
+extern "ole32.dll" def initializeCom(reserved: Long, flags: Int): Int = "CoInitializeEx"
+extern "ole32.dll" def finishCom(): Unit = "CoUninitialize"
+extern "ole32.dll" def newComObject(kind: Long, outer: Long, context: Int, iid: Long, out: Long): Int = "CoCreateInstance"
+extern "" def releaseObject(method: Long, object: Long): Int
+extern "" def queryObject(method: Long, object: Long, iid: Long, out: Long): Int
+extern "" def linkSet(method: Long, object: Long, text: Long): Int
+extern "" def persistSave(method: Long, object: Long, stream: Long, clear: Int): Int
+extern "shlwapi.dll" def memoryStream(bytes: Long, count: Int): Long = "SHCreateMemStream"
+extern "shlwapi.dll" def streamSize(stream: Long, size: Long): Int = "IStream_Size"
+extern "shlwapi.dll" def streamReset(stream: Long): Int = "IStream_Reset"
+extern "shlwapi.dll" def streamRead(stream: Long, data: Long, size: Int): Int = "IStream_Read"
+
+private def executable(folder: String, entry: String): String = replaceAll(folder + "\\" + entry, "/", "\\")
+
+def launchApp(folder: String, entry: String): Unit =
+  withName(executable(folder, entry), (file) => withName(folder, (cwd) => {
+    val status = openTarget(0L, 0L, file, 0L, cwd, 1)
+    if(status <= 32L) __fail("アプリを起動できませんでした。 (Windows #{status})")
+  }))
+
+private def checkCom(code: Int): Unit =
+  if(code < 0) __fail("ショートカットを作成できませんでした。 (HRESULT #{code})")
+
+private def method(object: Long, slot: Int): Long = __peekWord(__peekWord(object) + long(slot) * 8L)
+
+private def usingObject(object: Long, use: (Long) => String): String = {
+  if(object == 0L) __fail("Windows シェルを初期化できませんでした。")
+  use(object) cleanup { releaseObject(method(object, 2), object) }
+}
+
+// Save IShellLinkW to memory through IPersistStream. This lets us use the
+// same create-new file operation as the payload, even for a .lnk file.
+private def saveLink(link: Long, iid: Long, out: Long): String = {
+  __pokeWord(iid, 0x109L) // IID_IPersistStream
+  checkCom(queryObject(method(link, 0), link, iid, out))
+  usingObject(__peekWord(out), (persist) => usingObject(memoryStream(0L, 0), (stream) => {
+    checkCom(persistSave(method(persist, 6), persist, stream, 1))
+    checkCom(streamSize(stream, out))
+    val size = __peekWord(out)
+    if(size < 76L || size > 1048576L) __fail("ショートカットのサイズが不正です。")
+    checkCom(streamReset(stream))
+    withBuffer(size, (data) => {
+      checkCom(streamRead(stream, data, int(size)))
+      __bytesAt(data, int(size))
+    })
+  }))
+}
+
+private def makeLink(target: String, folder: String): String = {
+  checkCom(initializeCom(0L, 2))
+  withBuffer(40L, (kind) => {
+    val iid = kind + 16L
+    val out = kind + 32L
+    // CLSID_ShellLink, IID_IShellLinkW. All three GUIDs end in C000-000000000046.
+    __pokeWord(kind, 0x21401L)
+    __pokeWord(kind + 8L, 0x46000000000000C0L)
+    __pokeWord(iid, 0x214F9L)
+    __pokeWord(iid + 8L, 0x46000000000000C0L)
+    checkCom(newComObject(kind, 0L, 1, iid, out))
+    usingObject(__peekWord(out), (link) => {
+      withName(target, (file) => checkCom(linkSet(method(link, 20), link, file))) // SetPath
+      withName(folder, (cwd) => checkCom(linkSet(method(link, 9), link, cwd))) // SetWorkingDirectory
+      saveLink(link, iid, out)
+    })
+  }) cleanup finishCom()
+}
+
+// Windows Settings reads the current user's Uninstall key. Keep updates to
+// this record in a single registry transaction, including on an upgrade.
+extern "advapi32.dll" def getValue(root: Long, path: Long, field: Long, flags: Int, kind: Long, data: Long, size: Long): Int = "RegGetValueW"
+extern "advapi32.dll" def setValue(key: Long, field: Long, reserved: Int, kind: Int, data: Long, size: Int): Int = "RegSetValueExW"
+extern "advapi32.dll" def deleteKey(root: Long, path: Long): Int = "RegDeleteKeyW"
+extern "advapi32.dll" def createKey(root: Long, path: Long, reserved: Int, cls: Long, flags: Int, access: Int, security: Long, key: Long, disposition: Long, tx: Long, extra: Long): Int = "RegCreateKeyTransactedW"
+extern "advapi32.dll" def closeKey(key: Long): Int = "RegCloseKey"
+extern "kernel32.dll" def textLength(text: Long): Int = "lstrlenW"
+extern "KtmW32.dll" def newTransaction(security: Long, guid: Long, options: Int, level: Int, flags: Int, timeout: Int, description: Long): Long = "CreateTransaction"
+extern "KtmW32.dll" def commitTransaction(tx: Long): Int = "CommitTransaction"
+extern "kernel32.dll" def closeTransaction(tx: Long): Int = "CloseHandle"
+
+private val currentUser = -2147483647L
+
+private def checkRegistry(code: Int): Unit =
+  if(code != 0) __fail("Windows のアプリ情報を更新できませんでした。 (Windows #{code})")
+
+private def checkLeaf(name: String): Unit =
+  if(name == "" || name.contains("\\") || name.contains("/") || name.contains(":") || name.contains("\u0000"))
+    __fail("アプリ名または ID が不正です。")
+
+private def registryPath(id: String): String = {
+  checkLeaf(id)
+  "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KInstaller." + id
+}
+
+private def value(id: String, field: String): String =
+  withName(registryPath(id), (path) => withName(field, (name) => withBuffer(8200L, (data) => {
+    val size = data + 8192L
+    __pokeWord(size, 8192L)
+    val code = getValue(currentUser, path, name, 2, 0L, data, size)
+    if(code == 2 || code == 3) ""
+    else {
+      checkRegistry(code)
+      fromWide(data)
+    }
+  })))
+
+def installedPath(id: String): String =
+  if(value(id, "KInstallerId") == id) value(id, "InstallLocation") else ""
+
+def hasDesktop(id: String): Boolean = value(id, "KInstallerDesktop") == "1"
+
+def registeredHash(id: String): String = value(id, "KInstallerReceiptHash")
+
+def registeredVersion(id: String): String = value(id, "DisplayVersion")
+
+private def put(key: Long, field: String, text: String): Unit =
+  withName(field, (name) => withName(text, (data) =>
+    checkRegistry(setValue(key, name, 0, 1, data, (textLength(data) + 1) * 2))))
+
+private def putFlag(key: Long, field: String): Unit =
+  withName(field, (name) => withBuffer(8L, (data) => {
+    __pokeWord(data, 1L)
+    checkRegistry(setValue(key, name, 0, 4, data, 4))
+  }))
+
+private def updateRegistry(id: String, upgrade: Boolean, write: (Long) => Unit): Unit = {
+  val tx = newTransaction(0L, 0L, 0, 0, 0, 0, 0L)
+  if(tx == -1L) __fail("アプリ情報の更新を開始できませんでした。")
+  {
+    withName(registryPath(id), (path) => withBuffer(16L, (out) => {
+      checkRegistry(createKey(currentUser, path, 0, 0L, 0, 2, 0L, out, out + 8L, tx, 0L))
+      val key = __peekWord(out)
+      {
+        if((__peekWord(out + 8L) == 2L) != upgrade) __fail("同じ ID のアプリがすでに登録されているか、登録が変更されました。")
+        write(key)
+      } cleanup { closeKey(key) }
+    }))
+    if(commitTransaction(tx) == 0) __fail("アプリ情報を保存できませんでした。")
+  } cleanup { closeTransaction(tx) } // Closing without a commit rolls back.
+}
+
+// Derive the path from the shell's current folders. Never accept an absolute
+// destination from a registry value. 2 = Programs, 16 = Desktop directory.
+private def shortcut(name: String, desktop: Boolean): String = {
+  checkLeaf(name)
+  knownFolder(if(desktop) 16 else 2) + "\\" + name + ".lnk"
+}
+
+record LinkEdit { path: String; before: String; after: String }
+
+private def removeLink(edits: Array<LinkEdit>, path: String, digest: String): Unit = {
+  if(pathKind(path) != 1) return ()
+  // An unreadable or oversized replacement is not ours to remove, either.
+  attempt(() => readBytes(path, 1048576)) match {
+    case Err(_) => ()
+    case Ok(data) => if(sha256Hex(bytesOf(data)) == digest) {
+      deleteFile(path)
+      edits.push(LinkEdit { path; before = data; after = "" })
+      ()
+    }
+  }
+}
+
+private def addLink(edits: Array<LinkEdit>, path: String, data: String): Unit = {
+  if(pathKind(path) != 0) __fail("同じ名前のショートカットがあります。名前を変更してからもう一度お試しください。\n#{path}")
+  writeNew(path, data)
+  edits.push(LinkEdit { path; before = ""; after = data })
+  ()
+}
+
+// If either shortcut or the registry commit fails, undo only our edits.
+private def changeLinks(id: String, folder: String, apply: (Array<LinkEdit>, Boolean) => Unit): Unit = {
+  val previous = installedPath(id)
+  if(previous != "" && previous != folder) __fail("このアプリは別のフォルダーにインストールされています。\n#{previous}")
+  val edits: Array<LinkEdit> = Array#empty()
+  attempt(() => {
+    if(previous != "") {
+      val name = value(id, "DisplayName")
+      val digest = value(id, "KInstallerLinkHash")
+      removeLink(edits, shortcut(name, false), digest)
+      if(hasDesktop(id)) removeLink(edits, shortcut(name, true), digest)
+    }
+    apply(edits, previous != "")
+  }) match {
+    case Ok(_) => ()
+    case Err(message) => {
+      mutable errors = ""
+      mutable i = edits.size()
+      while(i > 0) {
+        i -= 1
+        val edit = edits[i]
+        attempt(() => {
+          if(edit.after == "") writeNew(edit.path, edit.before)
+          else if(pathKind(edit.path) == 1 && readBytes(edit.path, 1048576) == edit.after) deleteFile(edit.path)
+        }) match {
+          case Ok(_) => ()
+          case Err(reason) => errors += "\n" + reason
+        }
+      }
+      __fail(message + errors)
+    }
+  }
+}
+
+def registerApp(id: String, name: String, version: String, publisher: String, folder: String,
+                entry: String, uninstaller: String, desktop: Boolean, receiptHash: String): Unit = {
+  val target = executable(folder, entry)
+  val link = makeLink(target, folder)
+  changeLinks(id, folder, (edits, upgrade) => {
+    addLink(edits, shortcut(name, false), link)
+    if(desktop) addLink(edits, shortcut(name, true), link)
+    updateRegistry(id, upgrade, (key) => {
+      put(key, "KInstallerId", id)
+      put(key, "KInstallerReceiptHash", receiptHash)
+      put(key, "KInstallerLinkHash", sha256Hex(bytesOf(link)))
+      put(key, "KInstallerDesktop", if(desktop) "1" else "0")
+      put(key, "DisplayName", name)
+      put(key, "DisplayVersion", version)
+      put(key, "Publisher", publisher)
+      put(key, "InstallLocation", folder)
+      put(key, "DisplayIcon", "\"" + target + "\",0")
+      put(key, "UninstallString", "\"" + executable(folder, uninstaller) + "\"")
+      putFlag(key, "NoModify")
+      putFlag(key, "NoRepair")
+    })
+  })
+}
+
+def unregisterApp(id: String, folder: String): Unit = changeLinks(id, folder, (edits, registered) => {
+  if(registered) withName(registryPath(id), (path) => checkRegistry(deleteKey(currentUser, path)))
+})

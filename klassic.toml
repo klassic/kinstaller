@@ -1,0 +1,7 @@
+[package]
+name = "KInstaller"
+klassic = "0.14"
+directory = "src"
+main = "src/main.kl"
+windowed = true
+icon = "assets/app.png"

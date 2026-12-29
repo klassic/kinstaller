@@ -1,0 +1,232 @@
+module files
+
+import std.result.{attempt}
+import std.uuid.{uuid}
+
+// All filesystem names cross the Win32 boundary as UTF-16. Binary file data
+// uses Klassic byte strings and never passes through a text conversion.
+extern "kernel32.dll" def fsAlloc(flags: Int, size: Long): Long = "LocalAlloc"
+extern "kernel32.dll" def fsFree(ptr: Long): Long = "LocalFree"
+extern "kernel32.dll" def fsWide(cp: Int, flags: Int, src: Long, count: Int, dst: Long, size: Int): Int = "MultiByteToWideChar"
+extern "kernel32.dll" def fsUtf8(cp: Int, flags: Int, src: Long, count: Int, dst: Long, size: Int, fallback: Long, used: Long): Int = "WideCharToMultiByte"
+extern "kernel32.dll" def fsError(): Int = "GetLastError"
+extern "kernel32.dll" def fsAttributes(name: Long): Int = "GetFileAttributesW"
+extern "kernel32.dll" def fsMake(name: Long, security: Long): Int = "CreateDirectoryW"
+extern "kernel32.dll" def fsRemove(name: Long): Int = "RemoveDirectoryW"
+extern "kernel32.dll" def fsDelete(name: Long): Int = "DeleteFileW"
+extern "kernel32.dll" def fsMove(src: Long, dst: Long, flags: Int): Int = "MoveFileExW"
+extern "kernel32.dll" def fsModule(moduleHandle: Long, name: Long, size: Int): Int = "GetModuleFileNameW"
+extern "shell32.dll" def fsFolder(window: Long, folder: Int, token: Long, flags: Int, path: Long): Int = "SHGetFolderPathW"
+extern "kernel32.dll" def fsSpace(name: Long, available: Long, total: Long, free: Long): Int = "GetDiskFreeSpaceExW"
+extern "kernel32.dll" def fsOpen(path: Long, access: Long, share: Int, security: Long, mode: Int, flags: Int, template: Long): Long = "CreateFileW"
+extern "kernel32.dll" def fsClose(handle: Long): Int = "CloseHandle"
+extern "kernel32.dll" def fsInfo(handle: Long, info: Long): Int = "GetFileInformationByHandle"
+extern "kernel32.dll" def fsRead(handle: Long, buffer: Long, count: Int, done: Long, overlapped: Long): Int = "ReadFile"
+extern "kernel32.dll" def fsWrite(handle: Long, buffer: Long, count: Int, done: Long, overlapped: Long): Int = "WriteFile"
+extern "kernel32.dll" def fsFlush(handle: Long): Int = "FlushFileBuffers"
+extern "kernel32.dll" def fsChangeDir(path: Long): Int = "SetCurrentDirectoryW"
+extern "shlwapi.dll" def fsIsEmpty(path: Long): Int = "PathIsDirectoryEmptyW"
+
+def emptyFolder(path: String): Boolean = withName(path, (name) => fsIsEmpty(name) != 0)
+
+private def memory(size: Long): Long = {
+  val ptr = fsAlloc(64, size)
+  if(ptr == 0L) __fail("メモリが不足しています。")
+  ptr
+}
+
+def freeWide(ptr: Long): Unit = {
+  fsFree(ptr)
+  ()
+}
+
+// Caller owns the returned buffer. Fail closed on malformed or truncated names.
+def wide(text: String): Long = {
+  if(text.contains("\u0000")) __fail("名前に無効な文字が含まれています。")
+  val size = String#byteLength(text)
+  val bytes = memory(long(size) + 1L)
+  {
+    __pokeText(bytes, text, 0, size)
+    val ptr = memory(2L * (long(size) + 1L))
+    if(fsWide(65001, 8, bytes, -1, ptr, size + 1) == 0) {
+      freeWide(ptr)
+      __fail("文字列を UTF-16 に変換できません。")
+    }
+    ptr
+  } cleanup freeWide(bytes)
+}
+
+def fromWide(ptr: Long): String = {
+  val count = fsUtf8(65001, 128, ptr, -1, 0L, 0, 0L, 0L)
+  if(count == 0) __fail("文字列を UTF-8 に変換できません。")
+  val bytes = memory(long(count))
+  {
+    if(fsUtf8(65001, 128, ptr, -1, bytes, count, 0L, 0L) == 0) __fail("文字列を UTF-8 に変換できません。")
+    __stringAt(bytes)
+  } cleanup freeWide(bytes)
+}
+
+def withName(path: String, use: (Long) => 'a): 'a = {
+  val name = wide(path)
+  use(name) cleanup freeWide(name)
+}
+
+def withBuffer(size: Long, use: (Long) => 'a): 'a = {
+  val ptr = memory(size)
+  use(ptr) cleanup freeWide(ptr)
+}
+
+private def fileError(code: Int, path: String): 'a = {
+  val reason =
+    if(code == 2 || code == 3) "ファイルまたはフォルダーが見つかりません。"
+    else if(code == 5) "アクセスが拒否されました。"
+    else if(code == 32 || code == 33) "ファイルを使用中のアプリを終了してください。"
+    else if(code == 80 || code == 183) "同じ名前のファイルまたはフォルダーがあります。"
+    else if(code == 112) "ドライブの空き容量が不足しています。"
+    else if(code == 145) "フォルダーが空ではありません。"
+    else if(code == 206) "パスが長すぎます。"
+    else "ファイルを操作できません。"
+  __fail("#{reason} (Windows #{code})\n#{path}")
+}
+
+// 0 = absent, 1 = plain file, 2 = directory, 3 = reparse point (never follow).
+def pathKind(path: String): Int = withName(path, (name) => {
+  val attrs = fsAttributes(name)
+  if(attrs == -1) {
+    val code = fsError()
+    if(code == 2 || code == 3) 0 else fileError(code, path)
+  } else if((attrs & 1024) != 0) 3
+  else if((attrs & 16) != 0) 2
+  else 1
+})
+
+def makeFolder(path: String): Unit = withName(path, (name) => {
+  if(fsMake(name, 0L) == 0) fileError(fsError(), path)
+})
+
+def deleteFolder(path: String): Unit = withName(path, (name) => {
+  if(pathKind(path) != 2) __fail("通常のフォルダーではありません。\n#{path}")
+  if(fsRemove(name) == 0) fileError(fsError(), path)
+})
+
+def deleteFile(path: String): Unit = withName(path, (name) => {
+  if(pathKind(path) != 1) __fail("通常のファイルではありません。\n#{path}")
+  if(fsDelete(name) == 0) fileError(fsError(), path)
+})
+
+def moveNew(source: String, target: String): Unit = withName(source, (src) =>
+  withName(target, (dst) => {
+    // No replacement and no fallback to copy/delete across volumes.
+    if(fsMove(src, dst, 0) == 0) fileError(fsError(), target)
+  }))
+
+def exePath(): String = withBuffer(65536L, (ptr) => {
+  val size = fsModule(0L, ptr, 32768)
+  if(size == 0 || size >= 32768) __fail("実行ファイルの場所を取得できません。")
+  fromWide(ptr)
+})
+
+def exeFolder(): String = {
+  val path = exePath()
+  val i = String#byteLastIndexOf(path, "\\")
+  if(i < 0) __fail("実行ファイルのフォルダーを取得できません。")
+  String#byteSlice(path, 0, if(i == 2) 3 else i)
+}
+
+def knownFolder(csidl: Int): String = withBuffer(520L, (ptr) => {
+  if(fsFolder(0L, csidl, 0L, 0, ptr) != 0) __fail("ユーザーフォルダーを取得できません。")
+  fromWide(ptr)
+})
+
+def localAppData(): String = knownFolder(28)
+
+def freeBytes(path: String): Long = withName(path, (name) =>
+  withBuffer(8L, (ptr) => {
+    if(fsSpace(name, ptr, 0L, 0L) == 0) fileError(fsError(), path)
+    __peekWord(ptr)
+  }))
+
+def readBytes(path: String, limit: Int = 536870912): String = withName(path, (name) => {
+  // GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
+  val handle = fsOpen(name, 2147483648L, 1, 0L, 3, 2097152, 0L)
+  if(handle == -1L) fileError(fsError(), path)
+  withBuffer(64L, (info) => {
+    if(fsInfo(handle, info) == 0) fileError(fsError(), path)
+    if((__peekWord(info) & 1040L) != 0L) __fail("通常のファイルではありません。\n#{path}")
+    val high = __peekWord(info + 32L) & 4294967295L
+    val size = __peekWord(info + 36L) & 4294967295L
+    if(high != 0L || size > long(limit)) __fail("ファイルが大きすぎます。\n#{path}")
+    withBuffer(size + 1L, (data) => {
+      mutable pos = 0L
+      while(pos < size) {
+        if(fsRead(handle, data + pos, int(size - pos), info, 0L) == 0) fileError(fsError(), path)
+        val done = __peekWord(info) & 4294967295L
+        if(done == 0L) __fail("ファイルの末尾まで読み込めませんでした。\n#{path}")
+        pos += done
+      }
+      __bytesAt(data, int(size))
+    })
+  }) cleanup { fsClose(handle) }
+})
+
+def writeNew(path: String, data: String): Unit = withName(path, (name) => {
+  // GENERIC_WRITE, no sharing, CREATE_NEW. A collision never truncates a file.
+  val handle = fsOpen(name, 1073741824L, 0, 0L, 1, 128, 0L)
+  if(handle == -1L) fileError(fsError(), path)
+  mutable complete = false
+  {
+    val size = String#byteLength(data)
+    val chunk = if(size < 1048576) size else 1048576
+    withBuffer(long(chunk) + 8L, (buf) => {
+      mutable pos = 0
+      while(pos < size) {
+        val count = if(size - pos < chunk) size - pos else chunk
+        __pokeText(buf + 8L, data, pos, pos + count)
+        if(fsWrite(handle, buf + 8L, count, buf, 0L) == 0) fileError(fsError(), path)
+        val done = int(__peekWord(buf))
+        if(done == 0) __fail("ファイルへの書き込みが中断されました。\n#{path}")
+        pos += done
+      }
+    })
+    if(fsFlush(handle) == 0) fileError(fsError(), path)
+    complete = true
+  } cleanup {
+    fsClose(handle)
+    if(!complete) fsDelete(name)
+  }
+})
+
+// Renaming alone can succeed even when Windows cannot remove an active
+// program. Test GENERIC_WRITE | DELETE without changing its contents.
+def assertNotInUse(path: String): Unit = withName(path, (name) => {
+  if(pathKind(path) != 1) __fail("通常のファイルではありません。\n#{path}")
+  val handle = fsOpen(name, 1073807360L, 0, 0L, 3, 2097152, 0L)
+  if(handle == -1L) {
+    val code = fsError()
+    __fail("アプリを終了し、ファイルの書き込み権限を確認してください。 (Windows #{code})\n#{path}")
+  }
+  fsClose(handle)
+  ()
+})
+
+// Windows holds the process's working directory open even after all its
+// files are gone. Release it before uninstalling a program.
+def leaveAppFolder(): Unit = withName(localAppData(), (path) => {
+  if(fsChangeDir(path) == 0) __fail("作業フォルダーを変更できません。")
+})
+
+// A running image cannot be deleted. Move only this uninstaller out of the
+// installation folder, leaving a uniquely named file for Windows Temp
+// cleanup. If the app is on a different volume, leave it in place.
+def deleteSelf(): Boolean = attempt(() => {
+  val path = exePath()
+  val temp = localAppData() + "\\Temp"
+  if(!toLowerCase(path).endsWith("\\uninstall.exe") || pathKind(temp) != 2) false
+  else {
+    moveNew(path, temp + "\\KInstaller-" + uuid() + ".tmp")
+    true
+  }
+}) match {
+  case Ok(result) => result
+  case Err(_) => false
+}

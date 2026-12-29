@@ -1,0 +1,7 @@
+import bundle.{product}
+import wizard.{showWizard}
+import engine.{uninstall}
+
+val app = product()
+showWizard(app, true, 0L, (root, expected, desktop, report) =>
+  uninstall(app, root, expected, report))

@@ -1,0 +1,6 @@
+/build/
+/src/Uninstall.exe
+/src/package.txt
+/src/payload/
+/src/assets/
+*.built

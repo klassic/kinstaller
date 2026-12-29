@@ -1,0 +1,77 @@
+import manifest
+import files
+import engine
+import shell.{installedPath, registeredHash, registeredVersion, unregisterApp}
+import std.result.{attempt, isErr}
+import std.uuid.{uuid}
+
+val id = "KInstallerTest-" + uuid()
+val root = childPath(localAppData(), "Temp\\" + id)
+val bin = childPath(root, "example.exe")
+val extra = childPath(root, "利用者.txt")
+val owned = childPath(root, "資料/内容.txt")
+val receiptPath = childPath(root, ".kinstaller")
+val tool = childPath(root, "Uninstall.exe")
+val data = readBytes(exePath())
+val item = "a\u0000b"
+val contents = %["example.exe": data, "資料/内容.txt": item]
+
+def sample(version: String): Product = parseProduct(id + "\n" + id + "\n" + version + "\nTest\nexample.exe\n" +
+  digest(data) + "\texample.exe\n" + digest(item) + "\t資料/内容.txt")
+val first = sample("1")
+val next = sample("2")
+def proceed(percent: Int, status: String): Boolean = true
+def stop(percent: Int, status: String): Boolean = percent < 93
+
+assert(pathKind(root) == 0 && installedPath(id) == "")
+{
+  assert(isErr(attempt(() => install(first, contents, "tool", root, "", false, stop))))
+  assert(pathKind(root) == 0 && installedPath(id) == "")
+  makeFolder(root)
+  writeNew(extra, "pre-existing")
+  assert(isErr(attempt(() => install(first, contents, "tool", root, "", false, proceed))))
+  assert(readBytes(extra) == "pre-existing")
+  deleteFile(extra)
+  assert(isErr(attempt(() => install(first, contents, "tool", root, "", false, (progress, status) => {
+    if(progress == 93) {
+      deleteFile(owned)
+      writeNew(owned, "edited during install")
+    }
+    progress < 93
+  }))))
+  assert(readBytes(owned) == "edited during install" && pathKind(bin) == 0)
+  deleteFile(owned)
+  deleteFolder(childPath(root, "資料"))
+  assert(install(first, contents, "tool", root, "", false, proceed) == "")
+  val old = registeredHash(id)
+  assert(installedPath(id) == root && digest(readBytes(receiptPath)) == old)
+  assert(readBytes(bin) == data && readBytes(owned) == item)
+  writeNew(extra, "untouched")
+  assert(isErr(attempt(() => install(next, contents, "newtool", root, old, false, stop))))
+  assert(readBytes(owned) == item && readBytes(tool) == "tool" && registeredVersion(id) == "1")
+  deleteFile(owned)
+  writeNew(owned, "edited")
+  assert(isErr(attempt(() => install(next, contents, "newtool", root, old, false, proceed))))
+  assert(readBytes(owned) == "edited" && readBytes(bin) == data && readBytes(tool) == "tool")
+  deleteFile(owned)
+  assert(install(next, contents, "newtool", root, old, false, proceed) == "")
+  assert(registeredVersion(id) == "2" && readBytes(owned) == item && readBytes(extra) == "untouched")
+  assert(isErr(attempt(() => install(first, contents, "tool", root, old, false, proceed))))
+  assert(registeredVersion(id) == "2")
+  val lastHash = registeredHash(id)
+  deleteFile(receiptPath)
+  writeNew(receiptPath, "invalid")
+  assert(isErr(attempt(() => install(next, contents, "tool", root, lastHash, false, proceed))))
+  assert(readBytes(receiptPath) == "invalid" && readBytes(extra) == "untouched")
+  foreach(file in [bin, extra, receiptPath, owned, tool]) deleteFile(file)
+  deleteFolder(childPath(root, "資料"))
+  deleteFolder(root)
+  assert(install(next, contents, "newtool", root, lastHash, false, proceed) == "")
+  assert(digest(readBytes(receiptPath)) == lastHash && readBytes(owned) == item)
+  println("transaction OK")
+} cleanup {
+  unregisterApp(id, root)
+  foreach(file in [bin, extra, receiptPath, owned, tool]) if(pathKind(file) == 1) deleteFile(file)
+  if(pathKind(childPath(root, "資料")) == 2) deleteFolder(childPath(root, "資料"))
+  if(pathKind(root) == 2) deleteFolder(root)
+}

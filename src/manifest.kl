@@ -1,0 +1,116 @@
+module manifest
+
+import files.{withName, withBuffer}
+
+// Only paths relative to the product directory can appear in the index.
+// The same parser is used for compiled resources and for old on-disk receipts.
+record Product {
+  id: String
+  name: String
+  version: String
+  publisher: String
+  entry: String
+  hashes: Map<String, String>
+  description: String
+}
+
+def childPath(parent: String, name: String): String =
+  parent + (if(parent.endsWith("\\")) "" else "\\") + replaceAll(name, "/", "\\")
+
+private def device(part: String): Boolean = {
+  val base = toUpperCase(trim(head(split(part, "."))))
+  if(base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || base == "CONIN$" || base == "CONOUT$") return true
+  length(base) == 4 && (base.startsWith("COM") || base.startsWith("LPT")) && "123456789¹²³".contains(substring(base, 3, 4))
+}
+
+def validPart(part: String): Boolean = {
+  if(part == "" || part != trim(part) || part.endsWith(".") || part.startsWith(".") || device(part)) return false
+  foreach(c in split(part, "")) {
+    if(codePoint(c) < 32 || "<>:\"/\\|?*".contains(c)) return false
+  }
+  true
+}
+
+def validName(name: String): Boolean = {
+  foreach(part in split(name, "/")) {
+    if(!validPart(part) || toLowerCase(part) == "uninstall.exe") return false
+  }
+  name != "" && !name.endsWith("/")
+}
+
+private def allFrom(text: String, alphabet: String): Boolean = {
+  foreach(c in split(text, "")) if(!alphabet.contains(c)) return false
+  true
+}
+
+def validId(id: String): Boolean = {
+  val letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+  validPart(id) && length(id) <= 60 && letters.contains(substring(id, 0, 1)) && allFrom(id, letters + "_.-")
+}
+
+private def validDigest(s: String): Boolean = length(s) == 64 && allFrom(s, "0123456789abcdef")
+
+private def damaged(): 'a = __fail("アプリのファイル一覧を確認できません。配布元からセットアップを入手し直してください。")
+
+def parseProduct(description: String): Product = {
+  val lines = Array#fromList(split(description, "\n"))
+  if(lines.size() < 6 || !validId(lines[0]) || !validPart(lines[1]) || lines[2] == "" || lines[3] == "") damaged()
+  val entry = lines[4]
+  if(!validPart(entry) || !toLowerCase(entry).endsWith(".exe")) damaged()
+  mutable hashes: Map<String, String> = %[]
+  mutable seen: Set<String> = %()
+  mutable i = 5
+  while(i < lines.size()) {
+    val parts = Array#fromList(split(lines[i], "\t"))
+    if(parts.size() != 2 || !validDigest(parts[0]) || !validName(parts[1])) damaged()
+    val key = toLowerCase(parts[1])
+    if(Set#contains(seen, key)) damaged()
+    seen = Set#add(seen, key)
+    hashes = Map#put(hashes, parts[1], parts[0])
+    i += 1
+  }
+  if(!Map#containsKey(hashes, entry)) damaged()
+  Product { id = lines[0]; name = lines[1]; version = lines[2]; publisher = lines[3]; entry; hashes; description }
+}
+
+// The first line also covers the uninstaller, which is built after index.txt.
+def receipt(app: Product, uninstaller: String): String =
+  "KInstaller/1 " + digest(uninstaller) + "\n" + app.description
+
+def parseReceipt(raw: String): (Product, String) = {
+  val first = String#byteIndexOf(raw, "\n")
+  if(first != 77 || !raw.startsWith("KInstaller/1 ")) damaged()
+  val hash = String#byteSlice(raw, 13, first)
+  if(!validDigest(hash)) damaged()
+  (parseProduct(String#byteSlice(raw, first + 1, String#byteLength(raw))), hash)
+}
+
+// Hash raw bytes, including embedded NULs, without building an Array per byte.
+extern "crypt32.dll" def hashData(algorithm: Long, flags: Int, reserved: Long, data: Long, count: Int, out: Long, size: Long): Int = "CryptHashCertificate2"
+
+def digest(data: String): String = withName("SHA256", (algorithm) => {
+  val lengthInBytes = String#byteLength(data)
+  withBuffer(long(lengthInBytes) + 40L, (out) => {
+    __pokeWord(out + 32L, 32L)
+    __pokeText(out + 40L, data, 0, lengthInBytes)
+    if(hashData(algorithm, 0, 0L, out + 40L, lengthInBytes, out, out + 32L) == 0) __fail("ファイルの内容を確認できません。")
+    val hex = "0123456789abcdef"
+    mutable result = ""
+    mutable i = 0
+    while(i < 32) {
+      val b = int(__peekByte(out + long(i))) & 255
+      val hi = b / 16
+      val lo = b % 16
+      result += substring(hex, hi, hi + 1) + substring(hex, lo, lo + 1)
+      i += 1
+    }
+    result
+  })
+})
+
+def formatBytes(bytes: Long): String = {
+  val unit = if(bytes >= 1073741824L) 1073741824L else 1048576L
+  val suffix = if(unit == 1073741824L) "GB" else "MB"
+  val tenths = (bytes * 10L + unit - 1L) / unit
+  "#{tenths / 10L}.#{tenths % 10L} #{suffix}"
+}
