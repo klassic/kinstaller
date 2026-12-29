@@ -7,11 +7,41 @@ import files.{localAppData, exeFolder}
 import shell.{installedPath, hasDesktop, registeredHash, registeredVersion, launchApp}
 import engine.{spaceAt}
 
-private def shortText(words: String, max: Int): String =
-  if(length(words) > max) substring(words, 0, max - 1) + "…" else words
+// std.gui's top-level window has a maximize button and sizing border on
+// Windows. At startup only this thread's single setup window is overlapped.
+// Leave the caption, system menu and minimize button intact.
+extern "kernel32.dll" def setupThread(): Int = "GetCurrentThreadId"
+extern "user32.dll" def setupWindows(thread: Int, visit: (Long, Long) => Int, data: Long): Int = "EnumThreadWindows"
+extern "user32.dll" def setupStyle(handle: Long, index: Int): Int = "GetWindowLongW"
+extern "user32.dll" def setSetupStyle(handle: Long, index: Int, style: Int): Int = "SetWindowLongW"
+extern "user32.dll" def refreshFrame(handle: Long, after: Long, x: Int, y: Int, w: Int, h: Int, flags: Int): Int = "SetWindowPos"
 
-// Keep the final action explicit. There is no separate welcome or summary
-// page to click through. The existing folder is fixed for maintenance.
+private def dialogFrame(): Unit = {
+  setupWindows(setupThread(), (handle, data) => {
+    val style = setupStyle(handle, -16)
+    if((style & 0xCF0000) == 0xCF0000) {
+      setSetupStyle(handle, -16, style ^ 0x50000)
+      // SWP_FRAMECHANGED without moving, resizing or activating the window.
+      refreshFrame(handle, 0L, 0, 0, 0, 0, 55)
+      0
+    } else 1
+  }, 0L)
+  ()
+}
+
+private def fitted(words: String, width: Int, size: Int, bold: Boolean): String = {
+  if(textWidth(words, size, bold) <= width) return words
+  mutable low = 0
+  mutable high = length(words)
+  while(high - low > 1) {
+    val middle = (low + high) / 2
+    if(textWidth(substring(words, 0, middle) + "…", size, bold) > width) high = middle
+    else low = middle
+  }
+  substring(words, 0, low) + "…"
+}
+
+// The right-hand page changes while the illustration and commands stay put.
 def showWizard(app: Product, removing: Boolean, needed: Long,
                apply: (String, String, Boolean, (Int, String) => Boolean) => String): Unit = {
   val previous = installedPath(app.id)
@@ -24,66 +54,86 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
     else if(update) previous
     else childPath(localAppData(), "Programs\\" + app.id)
   val headingText = if(removing) "アンインストール" else "セットアップ"
-  setAccent(if(isDark()) "#45D3B9" else "#007568")
-  val win = window(app.name + "  " + headingText, 600, if(removing) 362 else 382).padding(0).spacing(0)
-  val top = row(win).padding(24).spacing(18)
-  image(top, embeddedPicture(FileInput#embedded("assets/app.png")), 72, 72)
-  val identity = column(top).spacing(5).grow().align("center")
-  label(identity, shortText(app.name, 32)).font(22, true).tooltip(app.name)
+  setAccent(if(isDark()) "#65BCFF" else "#0067C0")
+  val pageWidth = 514
+  val margin = 32
+  val artWidth = 198
+  val win = window(app.name + " " + headingText, artWidth + 2 * margin + pageWidth, 419).padding(0).spacing(0).background("card")
+  dialogFrame()
+  val body = row(win).spacing(0).grow()
+  image(body, embeddedPicture(FileInput#embedded("assets/setup.png")), artWidth, 352).align("fill")
+  val content = column(body).padding(margin).spacing(22).grow()
+  val identity = column(content).spacing(7)
+  val suffix = " の" + action
+  val name = fitted(app.name, pageWidth - 8 - textWidth(suffix, 18, true), 18, true)
+  label(identity, name + suffix).font(18, true).tooltip(app.name)
   val versionInfo = if(update && version != app.version) version + "  →  " + app.version else app.version
-  val author = if(app.publisher == "-") "" else "     ·     " + app.publisher
-  label(identity, shortText("バージョン " + versionInfo + author, 50)).color("muted")
-  separator(win)
-  val content = column(win).grow().padding(24).spacing(16)
-  val options = column(content).spacing(14)
-  val pathBox = column(options).spacing(7)
-  label(pathBox, if(removing) "アンインストールする場所" else "インストール先").font(12, true)
+  val author = if(app.publisher == "-") "" else "      発行元  " + app.publisher
+  val metadata = "バージョン  " + versionInfo + author
+  label(identity, fitted(metadata, pageWidth - 8, 10, false)).font(10, false).color("muted").tooltip(metadata)
+  separator(content)
+
+  val options = column(content).spacing(22)
+  val pathBox = column(options).spacing(9)
+  label(pathBox, if(removing) "削除するアプリの場所" else "インストール先").font(11, true)
   val pathLine = row(pathBox).spacing(10)
-  val path = textField(pathLine, location).grow().tooltip(location)
+  val path = textField(pathLine, location).grow().height(34).tooltip(location)
   setReadOnly(path, true)
   setAccessibleName(path, "インストール先")
-  val browse = button(pathLine, "変更…").minWidth(82).tooltip("アプリのフォルダーを作成する場所を選択")
+  val browse = button(pathLine, "変更…").icon("folder").minWidth(96).height(34).tooltip("インストール先を選択 (Alt+B)")
   setVisible(browse, !removing && !update)
-  val space = paragraph(pathBox, "").color("muted")
+  val space = paragraph(pathBox, "").color("muted").font(10, false)
   setVisible(space, !removing)
+  val choices = column(options).spacing(7)
+  val desktop = checkbox(choices, "デスクトップにショートカットを作成する", update && hasDesktop(app.id)).font(11, false)
+  setVisible(desktop, !removing)
   val info =
     if(removing) "アプリとショートカットを削除します。追加したファイルや、内容を変更したファイルは残ります。"
     else if(update) "アプリを終了してから「" + action + "」を押してください。"
-    else "インストール後はスタート メニューから起動できます。"
-  val desktop = checkbox(options, "デスクトップにショートカットを作成する", update && hasDesktop(app.id))
-  setVisible(desktop, !removing)
-  paragraph(options, info).color(if(removing) "text" else "muted")
-  val working = column(content).spacing(12)
-  label(working, action + "中").font(16, true)
-  val statusLine = row(working)
-  val status = label(statusLine, "").grow()
-  val percent = label(statusLine, "").color("muted")
+    else "スタート メニューには自動で追加されます。"
+  val hintLine = row(choices).spacing(0)
+  if(!removing && !update) spacer(hintLine).width(26)
+  paragraph(hintLine, info).grow().color(if(removing) "text" else "muted")
+
+  val working = column(content).spacing(15)
+  label(working, if(update && version != app.version) "バージョンを変更しています…" else action + "しています…").font(14, true)
+  val statusLine = row(working).spacing(12)
+  val status = label(statusLine, "").grow().font(10, false).color("muted")
+  val percent = label(statusLine, "").font(11, true)
   val bar = progressBar(working, 0)
   setVisible(working, false)
-  val done = column(content).spacing(14)
-  label(done, action + "が完了しました").font(16, true).color("accent")
-  val detail = paragraph(done, "")
+  val done = column(content).spacing(16)
+  val resultLine = row(done).spacing(10)
+  val check = canvas(resultLine, 28, 28)
+  fillOval(check, 1, 1, 26, 26, "#108547")
+  drawIcon(check, "check", 4, 4, 20, "#FFFFFF")
+  label(resultLine, action + "が完了しました").font(14, true)
+  val detail = paragraph(done, "").font(11, false)
   val reveal = link(done, "インストール先を開く", () => {
     if(!openDocument(text(path))) alertError(win, "フォルダーを開けませんでした。", text(path))
   })
   setVisible(reveal, !removing)
   setVisible(done, false)
-  val actions = footer(win).padding(16).spacing(10)
-  label(actions, "現在のユーザーのみ").color("muted")
+
+  separator(win)
+  val actions = row(win).padding(16).spacing(10).background("window")
+  val scope = row(actions).spacing(8).align("center")
+  icon(scope, "user", 17).color("muted")
+  label(scope, "現在のユーザーのみ").color("muted")
   spacer(actions)
-  val cancel = button(actions, "キャンセル").minWidth(108)
-  val commit = button(actions, action).minWidth(138)
+  val commit = button(actions, action).minWidth(136).height(34)
   if(removing) commit.danger() else commit.primary()
+  val cancel = button(actions, "キャンセル").minWidth(116).height(34)
   mutable busy = false
   mutable stopped = false
   mutable complete = false
 
   def refreshSpace(): Unit = if(!removing) {
-    val hint = "必要な容量  " + formatBytes(needed)
+    val hint = "必要なディスク領域  " + formatBytes(needed)
     attempt(() => spaceAt(text(path), !update)) match {
       case Ok(available) => {
         setColor(space, if(available < needed) "danger" else "muted")
-        setText(space, hint + "     ·     空き容量  " + formatBytes(available))
+        setText(space, hint + "       空き容量  " + formatBytes(available))
         setEnabled(commit, available >= needed)
         if(available < needed) setText(space, hint + "     ·     空き容量が不足しています")
       }
@@ -113,7 +163,8 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
     } else close(win)
   }
   def report(progress: Int, message: String): Boolean = {
-    setText(status, shortText(message, 34))
+    setText(status, fitted(message, pageWidth - 75, 10, false))
+    setTooltip(status, message)
     setText(percent, "#{progress}%")
     setValue(bar, progress)
     step(false)
@@ -171,6 +222,7 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
   onClick(cancel, leave)
   onClick(commit, begin)
   onClose(win, leave)
+  if(!removing && !update) shortcut(win, "Alt+B", changeFolder)
   shortcut(win, "Escape", leave)
   after(win, 1, () => focus(if(removing) cancel else if(!isEnabled(commit)) browse else commit))
   run()

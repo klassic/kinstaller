@@ -4,4 +4,4 @@ klassic = "0.14"
 directory = "src"
 main = "src/main.kl"
 windowed = true
-icon = "assets/app.png"
+icon = "assets/installer.png"

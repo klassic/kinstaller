@@ -2,12 +2,14 @@
 
 [Klassic](https://github.com/klassic/klassic) で作った Windows x64 向けの GUI インストーラーです。アプリ本体と必要なファイル、アンインストーラーを 1 本の `-Setup.exe` にまとめます。利用者の PC に Klassic や PowerShell の実行環境を用意する必要はありません。
 
-![Hello Klassic のセットアップ画面。インストール先を変更した例](docs/setup.png)
+![Hello Klassic のセットアップ画面](docs/setup.png)
+
+[ダークモード](docs/setup-dark.png) ・ [インストール中](docs/progress.png) ・ [完了](docs/complete.png)
 
 ## アプリをインストールする
 
 1. 配布元から受け取った `-Setup.exe` を開き、アプリ名とバージョンを確認します。
-2. 保存先を変えたい場合は「変更」を押します。デスクトップからも開きたい場合は、ショートカットの項目にチェックを入れます。
+2. 保存先を変えたい場合は「変更」を押します。キーボードでは Alt+B でフォルダー選択を開けます。デスクトップからも開きたい場合は、ショートカットの項目にチェックを入れます。
 3. **「インストール」** を押します。完了後は「起動する」を押すか、スタート メニューからアプリを開けます。
 
 既定のインストール先は `%LOCALAPPDATA%\Programs\<アプリID>` です。現在のユーザーだけが対象で、通常は管理者権限が不要です。別の場所を選ぶと、その下にアプリ専用のフォルダーを作ります。空き容量と必要な容量は画面で確認できます。
@@ -65,7 +67,7 @@ Klassic でビルドした実行ファイルを配布専用のフォルダーに
 - 実行中のアンインストーラーは、同じドライブにあるユーザーの一時フォルダーに `KInstaller-<UUID>.tmp` として移します。別ドライブなどで移動できない場合は、終了後に残った `Uninstall.exe` を削除するよう表示します。
 - Windows Installer の MSI 形式、全ユーザー向けインストール、無人インストールには対応していません。
 
-画面設計では [Microsoft のセットアップ指針](https://learn.microsoft.com/en-us/windows/win32/uxguide/exper-setup) と [WiX の標準ダイアログ](https://docs.firegiant.com/wix/tools/wixext/wixui/) を参考にしました。設定を最初の画面にまとめ、進行中は現在の作業と進捗を表示します。
+画面設計では [Microsoft のセットアップ指針](https://learn.microsoft.com/en-us/windows/win32/uxguide/exper-setup)、[Windows のダイアログ](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/dialogs-and-flyouts/dialogs)、[WiX の標準ダイアログ](https://docs.firegiant.com/wix/tools/wixext/wixui/) を参考にしました。設定を最初の画面にまとめ、進行中は現在の作業と進捗を表示します。
 
 ## テスト
 
@@ -75,4 +77,6 @@ Klassic でビルドした実行ファイルを配布専用のフォルダーに
 
 テストは一意な名前のアプリを現在のユーザーに登録し、終了時にテスト用の登録とファイルを削除します。GUI テストではキャンセル、インストール、完了画面からの起動、使用中のファイルによる失敗と復元、再インストール、削除、ユーザーファイルの保持を確認します。デスクトップを使えない環境では `-SkipGui` で GUI テストを省けます。
 
-Klassic への機能提案は [フォルダー選択の初期位置](https://github.com/klassic/klassic/issues/981)、[既知のフォルダーと空き容量](https://github.com/klassic/klassic/issues/982)、[Windows ショートカットの作成と確認](https://github.com/klassic/klassic/issues/983) です。
+画面だけを確認する場合は、PowerShell 7 で `.\tools\preview.ps1 -State all` を実行します。アプリをインストールせず、セットアップの各画面を `build\preview` に PNG で保存します。README の画像はこの方法で撮影したもので、フォルダー名やディスク容量、進捗はテスト用の値です。
+
+Klassic への機能提案は [フォルダー選択の初期位置](https://github.com/klassic/klassic/issues/981)、[既知のフォルダーと空き容量](https://github.com/klassic/klassic/issues/982)、[Windows ショートカットの作成と確認](https://github.com/klassic/klassic/issues/983)、[ウィンドウのサイズ変更と最大化の制御](https://github.com/klassic/klassic/issues/990) です。

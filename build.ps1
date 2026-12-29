@@ -51,8 +51,8 @@ function Copy-InstallerFiles([IO.DirectoryInfo]$Source, [string]$Target) {
     }
 }
 
-function Build-WindowedApp([string]$Source, [string]$Destination) {
-    & $Compiler build --windowed @iconArgs $Source -o $Destination | Write-Host
+function Build-WindowedApp([string]$Source, [string]$Destination, [string]$Icon) {
+    & $Compiler build --windowed --icon $Icon $Source -o $Destination | Write-Host
     if ($LASTEXITCODE -ne 0) { throw "Klassic failed to build $Source (exit $LASTEXITCODE)." }
 }
 
@@ -119,21 +119,16 @@ if (!$demo) {
 $stage = Join-Path $build ('.stage-' + [guid]::NewGuid().ToString('N'))
 $src = Join-Path $stage 'src'
 $payload = Join-Path $src 'payload'
-$iconArgs = @()
 try {
     [IO.Directory]::CreateDirectory($payload) | Out-Null
     Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.kl' -File |
         Copy-Item -Destination $src
     $assets = Join-Path $PSScriptRoot 'assets'
-    if (Test-Path -LiteralPath $assets -PathType Container) {
-        $images = [IO.Directory]::CreateDirectory((Join-Path $src 'assets'))
-        Get-ChildItem -LiteralPath $assets -Filter '*.png' -File | Copy-Item -Destination $images.FullName
-        $icon = Join-Path $images.FullName 'app.png'
-        if ([IO.File]::Exists($icon)) { $iconArgs = @('--icon', $icon) }
-    }
+    $images = [IO.Directory]::CreateDirectory((Join-Path $src 'assets'))
+    Copy-Item -LiteralPath (Join-Path $assets 'setup.png') -Destination $images.FullName
     $program = Join-Path $payload $Entry
     if ($demo) {
-        Build-WindowedApp (Join-Path $PSScriptRoot 'examples\hello.kl') $program
+        Build-WindowedApp (Join-Path $PSScriptRoot 'examples\hello.kl') $program (Join-Path $assets 'app.png')
     } else {
         Copy-InstallerFiles $source $payload
         if ((Get-ChildItem -LiteralPath $payload -File).Name -cnotcontains $Entry) {
@@ -159,9 +154,10 @@ try {
     if ($indexSize + [Text.Encoding]::UTF8.GetByteCount($metadata) + 79 -gt 16MB) {
         throw 'The package index exceeds 16 MiB.'
     }
-    Build-WindowedApp (Join-Path $src 'uninstall.kl') (Join-Path $src 'Uninstall.exe')
+    $icon = Join-Path $assets 'installer.png'
+    Build-WindowedApp (Join-Path $src 'uninstall.kl') (Join-Path $src 'Uninstall.exe') $icon
     $setup = Join-Path $stage 'Setup.exe'
-    Build-WindowedApp (Join-Path $src 'main.kl') $setup
+    Build-WindowedApp (Join-Path $src 'main.kl') $setup $icon
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Output)) | Out-Null
     [IO.File]::Copy($setup, $Output, $true)
     Get-Item -LiteralPath $Output
