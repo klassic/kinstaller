@@ -11,16 +11,16 @@
 ## 作業を始めるとき
 
 1. `git status -sb` で既存の変更を確認し、作業中の変更を上書きしない。対象の仕様を `README.md` と関連テストで確認する。
-2. Windows の PowerShell 7 で、[Windows CI](.github/workflows/windows.yml) が指定する公式 ZIP と SHA-256 を確認する。同じ版の検証済み配布物があれば再利用できる。新規取得時は展開前にハッシュを照合し、不一致なら実行しない。
-3. **毎セッション、配布版の絶対パスを明示する。** 現在のスクリプトは指定を省くと隣の `..\klassic\target\release\klassic.exe` を優先するため、自動検出に任せない。以下はリポジトリ直下での例。展開先は手元の環境に合わせる。
+2. Windows の PowerShell 7 で、[共通スクリプト](tools/resolve-klassic.ps1) が指定する公式版を使う。ビルド、テスト、プレビュー、CI のすべてで、初回は公式 ZIP を自動取得して展開前に SHA-256 を照合し、以降はキャッシュ内の EXE を毎回検証して再利用する。
+3. **配布版の絶対パスは共通スクリプトで解決する。** 通常のビルド・テストは引数不要。直接 CLI を使うときはリポジトリ直下で次を実行する。
 
 ```powershell
-$env:KLASSIC_EXE = (Resolve-Path -LiteralPath .\build\v17\klassic.exe -ErrorAction Stop).Path
+$env:KLASSIC_EXE = & .\tools\resolve-klassic.ps1
 & $env:KLASSIC_EXE --version
 & $env:KLASSIC_EXE doc std.gui
 ```
 
-版が CI と一致することを確認してから進む。Klassic の更新が目的の場合は、移行先も公式配布版で検証し、`klassic.toml`、CI の URL・ハッシュ、README の対応版をそろえる。
+版が共通スクリプトの指定と一致することを確認してから進む。Klassic の更新時は公式 ZIP とその中の EXE の SHA-256 を確認し、共通スクリプトの版とハッシュ、`klassic.toml`、README の対応版をそろえる。
 
 ## 実装で守ること
 
@@ -35,9 +35,9 @@ $env:KLASSIC_EXE = (Resolve-Path -LiteralPath .\build\v17\klassic.exe -ErrorActi
 公式配布版を指定した同じセッションで、変更箇所に応じて実行する。配布ファイルと管理情報の組み込みには `build.ps1` を使う。
 
 ```powershell
-.\build.ps1 -Compiler $env:KLASSIC_EXE
-.\test.ps1 -Compiler $env:KLASSIC_EXE
-.\tools\preview.ps1 -Compiler $env:KLASSIC_EXE -State all
+.\build.ps1
+.\test.ps1
+.\tools\preview.ps1 -State all
 ```
 
 - 不具合修正では、修正前に再現し、修正後に通る回帰テストを追加する。導入処理を変えたら、新規導入だけでなく更新・修復・削除・失敗時の復元とユーザーファイルの保持も確認する。

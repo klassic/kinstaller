@@ -110,11 +110,7 @@ foreach ($value in $Publisher, $Version) {
         throw 'Publisher and Version must be non-empty single lines.'
     }
 }
-if (!$Compiler) {
-    $Compiler = Join-Path $PSScriptRoot '..\klassic\target\release\klassic.exe'
-    if (![IO.File]::Exists($Compiler)) { $Compiler = 'klassic.exe' }
-}
-$Compiler = (Get-Command $Compiler -CommandType Application | Select-Object -First 1).Source
+$Compiler = & (Join-Path $PSScriptRoot 'tools\resolve-klassic.ps1') -Compiler $Compiler
 $build = Join-Path $PSScriptRoot 'build'
 if (!$Output) { $Output = Join-Path $build "$AppId-Setup.exe" }
 $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)

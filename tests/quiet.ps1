@@ -1,7 +1,8 @@
 # Exercise the distributed EXE, configuration paths and Windows integration.
-param([string]$Compiler)
+param([string]$Compiler = $env:KLASSIC_EXE)
 $ErrorActionPreference = 'Stop'
 $base = Split-Path $PSScriptRoot
+$Compiler = & (Join-Path $base 'tools\resolve-klassic.ps1') -Compiler $Compiler
 $id = 'KInstallerTest.' + [guid]::NewGuid().ToString('N')
 $work = Join-Path $base "build\$id"
 $dist = Join-Path $work 'dist'

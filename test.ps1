@@ -4,14 +4,11 @@ param(
     [switch]$SkipGui
 )
 $ErrorActionPreference = 'Stop'
-if (!$Compiler) {
-    $Compiler = Join-Path $PSScriptRoot '..\klassic\target\release\klassic.exe'
-    if (![IO.File]::Exists($Compiler)) { $Compiler = 'klassic.exe' }
-}
-$Compiler = (Get-Command $Compiler -CommandType Application | Select-Object -First 1).Source
+$Compiler = & (Join-Path $PSScriptRoot 'tools\resolve-klassic.ps1') -Compiler $Compiler
 Push-Location -LiteralPath $PSScriptRoot
 try {
     & $Compiler --version
+    & .\tests\compiler.ps1 -Compiler $Compiler
     foreach ($test in Get-ChildItem -LiteralPath tests -Filter '*.kl' -File | Sort-Object Name) {
         Write-Host "Running $($test.Name)"
         & $Compiler --deny-warnings $test.FullName

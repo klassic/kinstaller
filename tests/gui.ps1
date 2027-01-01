@@ -2,6 +2,7 @@
 param([string]$Compiler = $env:KLASSIC_EXE)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
+$Compiler = & (Join-Path $root 'tools\resolve-klassic.ps1') -Compiler $Compiler
 $id = 'KInstallerTest.' + [guid]::NewGuid().ToString('N')
 $name = 'KInstaller テスト ' + $id.Substring(15, 12)
 $setup = Join-Path $root "build\$id-Setup.exe"

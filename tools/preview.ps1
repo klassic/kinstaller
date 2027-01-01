@@ -14,10 +14,7 @@ $build = Join-Path $root 'build'
 $work = Join-Path $build ('.preview-' + [guid]::NewGuid().ToString('N'))
 $src = Join-Path $work 'src'
 $exe = Join-Path $work 'Preview.exe'
-if (!$Compiler) {
-    $Compiler = Join-Path $root '..\klassic\target\release\klassic.exe'
-    if (![IO.File]::Exists($Compiler)) { $Compiler = 'klassic.exe' }
-}
+$Compiler = & (Join-Path $root 'tools\resolve-klassic.ps1') -Compiler $Compiler
 if ($State -contains 'all') {
     $State = @('initial','progress','completion','removing','upgrade','repair','downgrade','terms','blocked')
     if (!$Dark) { $State += 'dark' }

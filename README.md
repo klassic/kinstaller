@@ -29,14 +29,17 @@
 
 ## 開発者向けのビルド手順
 
-Windows x64 と [Klassic 0.17.0 の Windows 版](https://github.com/klassic/klassic/releases/download/v0.17.0/klassic-v0.17.0-x86_64-pc-windows-msvc.zip) で動作を確認しています。リポジトリのルートで PowerShell を開き、コンパイラーを指定します。`klassic.exe` が PATH にある場合は、1 行目を省略できます。
+Windows x64 で PowerShell 7 を開き、リポジトリのルートで次のコマンドを実行します。初回は [公式リリース](https://github.com/klassic/klassic/releases/tag/v0.17.0) から Klassic 0.17.0 を自動でダウンロードするため、インターネット接続が必要です。
 
 ```powershell
-$env:KLASSIC_EXE = 'C:\Tools\Klassic\klassic.exe'
 .\build.ps1
 ```
 
-引数を省略すると、[サンプルアプリ](examples/hello.kl) のセットアップが `build\HelloKlassic-Setup.exe` にできます。コンパイラーは `-Compiler`、環境変数 `KLASSIC_EXE`、隣のディレクトリの `klassic\target\release\klassic.exe`、PATH の順に探します。
+引数を省略すると、[サンプルアプリ](examples/hello.kl) のセットアップが `build\HelloKlassic-Setup.exe` にできます。
+
+ビルド、テスト、プレビュー、CI は [共通スクリプト](tools/resolve-klassic.ps1) を使います。ZIP の SHA-256 を照合してから展開し、`build\toolchains\klassic-0.17.0\` に保存します。次回からは毎回 EXE の SHA-256 を確認し、オフラインでも再利用できます。隣のリポジトリや PATH は検索しません。
+
+公式版を別途用意した場合は `-Compiler` または環境変数 `KLASSIC_EXE` に EXE のパスを指定できます。引数が優先され、同じ公式版とハッシュが一致する場合のみ使用します。検証に失敗したら指定を確認してください。キャッシュが破損した場合は該当バージョンのフォルダーを退避して再実行すると、公式版を再取得します。
 
 ### 手元のアプリを配布する
 
