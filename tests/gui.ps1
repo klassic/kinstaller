@@ -161,7 +161,7 @@ try {
     $before = (Get-FileHash -LiteralPath $receipt).Hash
     Invoke-TestWindow $app @('閉じる') {
         # Replacing a running executable must fail and restore the old uninstaller.
-        Invoke-TestWindow $setup @('再インストール', 'OK', 'キャンセル')
+        Invoke-TestWindow $setup @('修復', 'OK', 'キャンセル')
         Assert-TestInstallation
         if ((Get-FileHash -LiteralPath $receipt).Hash -ne $before -or
             [IO.Directory]::GetDirectories($install, '.rollback-*').Length) {
@@ -169,7 +169,7 @@ try {
         }
     }
     [IO.File]::Delete($license)
-    Invoke-TestWindow $setup @('再インストール', '閉じる')
+    Invoke-TestWindow $setup @('修復', '閉じる')
     Assert-TestInstallation
     [IO.File]::AppendAllText($license, $id)
     # Track this specific uninstaller through its rename. Other Temp files are unrelated.
@@ -191,6 +191,17 @@ try {
     if ([IO.File]::ReadAllText($userFile) -ne $id -or ![IO.File]::ReadAllText($license).EndsWith($id)) {
         throw 'Uninstall lost user data or a modified file.'
     }
+    # A second install must leave the old user directory alone.
+    $alternative = Join-Path (Split-Path $install) "$id (2)\$id"
+    Invoke-TestWindow $setup @('インストール','閉じる')
+    if ((Get-ItemProperty $registry).InstallLocation -ne $alternative) { throw 'Expected isolated folder.' }
+    Invoke-TestWindow $setup @('アンインストール…','戻る','キャンセル')
+    if (!(Test-Path $registry)) { throw 'Removing after cancel.' }
+    Invoke-TestWindow $setup @('アンインストール…','アンインストール','閉じる')
+    if ((Test-Path $alternative) -or (Test-Path $registry) -or [IO.File]::ReadAllText($userFile) -ne $id) {
+        throw 'Maintenance removal failed.'
+    }
+    [IO.Directory]::Delete((Split-Path $alternative))
     Write-Host 'GUI install, launch, files-in-use rollback, repair, uninstall and file preservation passed.'
 } finally {
     # Only known artifacts from this run. Never remove an entire tree.

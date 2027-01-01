@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Build a self-contained Windows x64 installer with Klassic 0.14.
+Build a self-contained Windows x64 installer with Klassic 0.17.
 .DESCRIPTION
 With no arguments this builds the Hello Klassic demo. For another app, pass
 a dedicated distribution folder. Every file in it will be shipped. The entry
@@ -10,6 +10,9 @@ must be the exact name of a top-level EXE. Keep AppId stable across updates.
 #>
 [CmdletBinding()]
 param(
+    [string]$Config,
+    [string]$LicenseFile,
+    [string]$IconFile,
     [string]$SourceDir,
     [string]$Entry,
     [string]$AppId,
@@ -67,7 +70,25 @@ function Write-InstallerIndex([string]$Directory, [string]$Destination) {
     [IO.File]::WriteAllText($Destination, ($lines -join [char]10), [Text.UTF8Encoding]::new($false))
 }
 
-$demo = !$PSBoundParameters.ContainsKey('SourceDir')
+if ($Config) {
+    $file = Get-Item -LiteralPath $Config
+    $settings = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file.FullName))
+    if ($settings -isnot [pscustomobject]) { throw 'Expected a JSON object.' }
+    foreach ($field in $settings.PSObject.Properties) {
+        if ($field.Name -notin 'SourceDir','Entry','AppId','Name','Version','Publisher','Output','LicenseFile','IconFile' -or
+            $field.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($field.Value)) {
+            throw "Unknown or invalid setting: $($field.Name)"
+        }
+        if ($PSBoundParameters.ContainsKey($field.Name)) { continue }
+        $setting = $field.Value
+        if ($field.Name -in 'SourceDir','Output','LicenseFile','IconFile' -and ![IO.Path]::IsPathRooted($setting)) {
+            $setting = Join-Path $file.DirectoryName $setting
+        }
+        Set-Variable -Name $field.Name -Value $setting
+    }
+    if (!$SourceDir) { throw 'Config requires SourceDir.' }
+}
+$demo = !$Config -and !$PSBoundParameters.ContainsKey('SourceDir')
 if ($demo) {
     if ($Entry) { throw 'Specify -SourceDir when supplying -Entry.' }
     $Entry = 'HelloKlassic.exe'
@@ -103,6 +124,10 @@ if ((Test-Path -LiteralPath $Output) -and
     (Get-Item -LiteralPath $Output -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
     throw 'Output cannot be a link.'
 }
+foreach ($inputPath in $Config,$LicenseFile,$IconFile) {
+    if ($inputPath -and (Get-Item -LiteralPath $inputPath).FullName -eq $Output) { throw 'Output cannot replace a build input.' }
+}
+if ($Output -eq $Compiler) { throw 'Output cannot replace the compiler.' }
 if (!$demo) {
     $source = Get-Item -LiteralPath $SourceDir -Force
     if ($source -isnot [IO.DirectoryInfo] -or $source.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -140,7 +165,33 @@ try {
         if ($inputFile.ReadByte() -ne 77 -or $inputFile.ReadByte() -ne 90) {
             throw "Missing MZ header in '$Entry'. Supply a compiled Windows application."
         }
+        $reader = [IO.BinaryReader]::new($inputFile)
+        if ($inputFile.Length -lt 64) { throw 'Incomplete PE header.' }
+        $inputFile.Position = 60
+        $offset = $reader.ReadUInt32()
+        if ($offset -lt 64 -or $offset -gt $inputFile.Length - 136) { throw 'Invalid PE offset.' }
+        $inputFile.Position = $offset
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664 -or !$reader.ReadUInt16()) {
+            throw 'Expected an x64 PE application.'
+        }
+        $inputFile.Position = $offset + 22
+        if (($reader.ReadUInt16() -band 0x2002) -ne 2 -or $reader.ReadUInt16() -ne 0x20b) {
+            throw 'Expected a PE32+ executable, not a DLL.'
+        }
+        $inputFile.Position = $offset + 92
+        if ($reader.ReadUInt16() -notin 2,3) { throw 'Expected a GUI or console application.' }
     } finally { $inputFile.Dispose() }
+    $terms = ''
+    if ($LicenseFile) {
+        $inputTerms = Get-Item -LiteralPath $LicenseFile
+        if ($inputTerms.Length -gt 256KB) { throw 'LicenseFile exceeds 256 KiB.' }
+        $terms = [Text.UTF8Encoding]::new($false,$true).GetString([IO.File]::ReadAllBytes($inputTerms.FullName)).TrimStart([char]0xfeff)
+        if ([string]::IsNullOrWhiteSpace($terms) -or $terms.Contains([char]0)) { throw 'Expected non-empty license text.' }
+        $termsPath = Join-Path $payload 'License-Agreement.txt'
+        if (Test-Path -LiteralPath $termsPath) { throw 'License-Agreement.txt is reserved with LicenseFile.' }
+        [IO.File]::WriteAllText($termsPath, $terms, [Text.UTF8Encoding]::new($false))
+    }
+    [IO.File]::WriteAllText((Join-Path $src 'terms.txt'), $terms, [Text.UTF8Encoding]::new($false))
     $metadata = $AppId, $Name, $Version, $Publisher, $Entry -join [char]10
     [IO.File]::WriteAllText((Join-Path $src 'package.txt'), $metadata, [Text.UTF8Encoding]::new($false))
     $license = Join-Path $payload 'LICENSE-Klassic.txt'
@@ -154,12 +205,21 @@ try {
     if ($indexSize + [Text.Encoding]::UTF8.GetByteCount($metadata) + 79 -gt 16MB) {
         throw 'The package index exceeds 16 MiB.'
     }
-    $icon = Join-Path $assets 'installer.png'
+    $icon = if ($IconFile) { (Get-Item -LiteralPath $IconFile).FullName } else { Join-Path $assets 'installer.png' }
     Build-WindowedApp (Join-Path $src 'uninstall.kl') (Join-Path $src 'Uninstall.exe') $icon
     $setup = Join-Path $stage 'Setup.exe'
     Build-WindowedApp (Join-Path $src 'main.kl') $setup $icon
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Output)) | Out-Null
-    [IO.File]::Copy($setup, $Output, $true)
+    $pending = "$Output.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::Copy($setup, $pending)
+        if ([IO.File]::Exists($Output)) {
+            [IO.File]::Replace($pending, $Output, "$pending.bak")
+            [IO.File]::Delete("$pending.bak")
+        }
+        else { [IO.File]::Move($pending, $Output) }
+    } finally { [IO.File]::Delete($pending) }
+    Write-Host "SHA256 $((Get-FileHash -LiteralPath $Output).Hash)  $Output"
     Get-Item -LiteralPath $Output
 } finally {
     if (Test-Path -LiteralPath $stage) {

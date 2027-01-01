@@ -1,8 +1,8 @@
-﻿# Render the real std.gui wizard with synthetic data. No installer is built or run.
+# Render the real std.gui wizard with synthetic data. No installer is built or run.
 # .\tools\preview.ps1 -State all -Output .\build\preview
 # .\tools\preview.ps1 -State progress -Dark -Output .\build\progress-dark.png
 param(
-    [ValidateSet('initial','progress','completion','removing','upgrade','blocked','dark','all')]
+    [ValidateSet('initial','progress','completion','removing','upgrade','repair','downgrade','terms','blocked','dark','all')]
     [string[]]$State = @('initial'),
     [switch]$Dark,
     [string]$Output,
@@ -19,7 +19,7 @@ if (!$Compiler) {
     if (![IO.File]::Exists($Compiler)) { $Compiler = 'klassic.exe' }
 }
 if ($State -contains 'all') {
-    $State = @('initial','progress','completion','removing','upgrade','blocked')
+    $State = @('initial','progress','completion','removing','upgrade','repair','downgrade','terms','blocked')
     if (!$Dark) { $State += 'dark' }
 }
 if (!$Output) { $Output = Join-Path $build 'preview' }
@@ -119,7 +119,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $root 'src\manifest.kl') -Destination $src
     $wizard = [IO.File]::ReadAllText((Join-Path $root 'src\wizard.kl'))
     $hook = @'
-  if(args().contains("progress") || args().contains("completion")) after(win, 50, () => click(commit))
+  if(args().contains("progress") || args().contains("completion") || args().contains("terms")) after(win, 50, () => click(commit))
   run()
 '@
     if (!$wizard.Contains('  run()')) { throw 'Cannot find wizard event loop.' }
@@ -129,22 +129,27 @@ try {
     # interactions (paths, shell, install, removal) are replaced in this build.
     Write-PreviewModule 'files.kl' @'
 module files
-def localAppData(): String = "C:\\Users\\User\\AppData\\Local"
-def exeFolder(): String = localAppData() + "\\Programs\\HelloKlassic"
-def withName(path: String, use: (Long) => 'a): 'a = __fail("not available in preview")
-def withBuffer(size: Long, use: (Long) => 'a): 'a = __fail("not available in preview")
+export def emptyFolder(path: String): Boolean = true
+export def pathKind(path: String): Int = 0
+export def localAppData(): String = "C:\\Users\\User\\AppData\\Local"
+export def exeFolder(): String = localAppData() + "\\Programs\\HelloKlassic"
+export def withName(path: String, use: (Long) => 'a): 'a = __fail("not available in preview")
+export def withBuffer(size: Long, use: (Long) => 'a): 'a = __fail("not available in preview")
 '@
     Write-PreviewModule 'shell.kl' @'
 module shell
-def installedPath(id: String): String = if(args().contains("upgrade")) "C:\\Apps\\" + id else ""
-def registeredHash(id: String): String = ""
-def registeredVersion(id: String): String = "0.9.0"
-def hasDesktop(id: String): Boolean = true
-def launchApp(folder: String, entry: String): Unit = ()
+export def installedPath(id: String): String = if(args().contains("upgrade") || args().contains("repair") || args().contains("downgrade")) "C:\\Apps\\" + id else ""
+export def registeredHash(id: String): String = ""
+export def registeredVersion(id: String): String = if(args().contains("repair")) "1.0.0" else if(args().contains("downgrade")) "2.0.0" else "0.9.0"
+export def hasDesktop(id: String): Boolean = true
+export def launchApp(folder: String, entry: String): Unit = ()
 '@
     Write-PreviewModule 'engine.kl' @'
 module engine
-def spaceAt(path: String, fresh: Boolean): Long = if(args().contains("blocked")) 1024L else 137438953472L
+import manifest.{Product}
+export def existingParent(path: String): String = path
+export def uninstall(app: Product, root: String, expected: String, report: (Int, String) => Boolean, fromSetup: Boolean): String = ""
+export def spaceAt(path: String, fresh: Boolean): Long = if(args().contains("blocked")) 1024L else 137438953472L
 '@
     Write-PreviewModule 'main.kl' @'
 import std.gui
@@ -159,7 +164,7 @@ showWizard(app, args().contains("removing"), 11534336L, (folder, expected, deskt
   val end = Time#nowMillis() + (if(args().contains("progress")) 15000L else 0L)
   while(report(62, "コピーしています…  HelloKlassic.exe") && Time#nowMillis() < end) sleep(40)
   ""
-})
+}, if(args().contains("terms")) "Hello Klassic  サンプル利用規約\n\nこの契約書は表示確認用のサンプルです。" else "")
 '@
     & $Compiler build --windowed --icon (Join-Path $assets.FullName 'installer.png') (Join-Path $src 'main.kl') -o $exe
     if ($LASTEXITCODE -ne 0) { throw 'Preview build failed.' }

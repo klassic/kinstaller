@@ -1,4 +1,4 @@
-import files.{assertNotInUse, deleteFile, deleteFolder, exeFolder, exePath, freeBytes, localAppData, makeFolder, moveNew, pathKind, readBytes, writeNew}
+import files.{assertNotInUse, deleteFile, deleteFolder, exeFolder, exePath, freeBytes, localAppData, makeFolder, moveNew, pathKind, readBytes, writeChunks, writeNew}
 import std.bytes.{rawText}
 import std.result.{attempt, isErr}
 import std.uuid.{uuid}
@@ -8,7 +8,7 @@ def expect(ok: Boolean, fact: String): Unit = if(!ok) __fail(fact)
 val root = localAppData() + "\\KInstaller テスト " + uuid()
 val first = root + "\\写真 📷.bin"
 val second = root + "\\移動先.bin"
-val body = repeat(rawText(Array#fromList([0BY, 255BY, 254BY, 127BY, 0BY, 13BY, 10BY])), 330003) + "終"
+val body = repeat(rawText(Array#fromList([0B, 255B, 254B, 127B, 0B, 13B, 10B])), 330003) + "終"
 
 expect(pathKind(exePath()) == 1 && pathKind(exeFolder()) == 2, "executable path")
 expect(isErr(attempt(() => assertNotInUse(exePath()))), "active executable must not pass preflight")
@@ -17,6 +17,8 @@ expect(isErr(attempt(() => pathKind(first + "\u0000"))), "reject embedded NUL")
 makeFolder(root)
 expect(pathKind(root) == 2 && freeBytes(root) > 0L, "folder and disk space")
 expect(isErr(attempt(() => makeFolder(root))), "cannot reuse an existing directory")
+expect(isErr(attempt(() => writeChunks(first, body, (pos) => __fail("cancel")))), "interrupt a partial write")
+expect(pathKind(first) == 0, "remove incomplete file")
 writeNew(first, body)
 assertNotInUse(first)
 expect(isErr(attempt(() => readBytes(first, 100))), "bounded read")

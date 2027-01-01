@@ -1,7 +1,9 @@
+import command.{command}
 import bundle.{product}
 import wizard.{showWizard}
 import engine.{uninstall}
 
 val app = product()
+command(app, true, "", (root, expected, desktop, report) => uninstall(app, root, expected, report))
 showWizard(app, true, 0L, (root, expected, desktop, report) =>
   uninstall(app, root, expected, report))

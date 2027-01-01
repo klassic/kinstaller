@@ -4,7 +4,7 @@ import files.{withName, withBuffer}
 
 // Only paths relative to the product directory can appear in the index.
 // The same parser is used for compiled resources and for old on-disk receipts.
-record Product {
+export record Product {
   id: String
   name: String
   version: String
@@ -14,7 +14,7 @@ record Product {
   description: String
 }
 
-def childPath(parent: String, name: String): String =
+export def childPath(parent: String, name: String): String =
   parent + (if(parent.endsWith("\\")) "" else "\\") + replaceAll(name, "/", "\\")
 
 private def device(part: String): Boolean = {
@@ -23,7 +23,7 @@ private def device(part: String): Boolean = {
   length(base) == 4 && (base.startsWith("COM") || base.startsWith("LPT")) && "123456789¹²³".contains(substring(base, 3, 4))
 }
 
-def validPart(part: String): Boolean = {
+export def validPart(part: String): Boolean = {
   if(part == "" || part != trim(part) || part.endsWith(".") || part.startsWith(".") || device(part)) return false
   foreach(c in split(part, "")) {
     if(codePoint(c) < 32 || "<>:\"/\\|?*".contains(c)) return false
@@ -31,7 +31,7 @@ def validPart(part: String): Boolean = {
   true
 }
 
-def validName(name: String): Boolean = {
+export def validName(name: String): Boolean = {
   foreach(part in split(name, "/")) {
     if(!validPart(part) || toLowerCase(part) == "uninstall.exe") return false
   }
@@ -43,7 +43,7 @@ private def allFrom(text: String, alphabet: String): Boolean = {
   true
 }
 
-def validId(id: String): Boolean = {
+export def validId(id: String): Boolean = {
   val letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
   validPart(id) && length(id) <= 60 && letters.contains(substring(id, 0, 1)) && allFrom(id, letters + "_.-")
 }
@@ -52,7 +52,7 @@ private def validDigest(s: String): Boolean = length(s) == 64 && allFrom(s, "012
 
 private def damaged(): 'a = __fail("アプリのファイル一覧を確認できません。配布元からセットアップを入手し直してください。")
 
-def parseProduct(description: String): Product = {
+export def parseProduct(description: String): Product = {
   val lines = Array#fromList(split(description, "\n"))
   if(lines.size() < 6 || !validId(lines[0]) || !validPart(lines[1]) || lines[2] == "" || lines[3] == "") damaged()
   val entry = lines[4]
@@ -74,10 +74,10 @@ def parseProduct(description: String): Product = {
 }
 
 // The first line also covers the uninstaller, which is built after index.txt.
-def receipt(app: Product, uninstaller: String): String =
+export def receipt(app: Product, uninstaller: String): String =
   "KInstaller/1 " + digest(uninstaller) + "\n" + app.description
 
-def parseReceipt(raw: String): (Product, String) = {
+export def parseReceipt(raw: String): (Product, String) = {
   val first = String#byteIndexOf(raw, "\n")
   if(first != 77 || !raw.startsWith("KInstaller/1 ")) damaged()
   val hash = String#byteSlice(raw, 13, first)
@@ -88,7 +88,7 @@ def parseReceipt(raw: String): (Product, String) = {
 // Hash raw bytes, including embedded NULs, without building an Array per byte.
 extern "crypt32.dll" def hashData(algorithm: Long, flags: Int, reserved: Long, data: Long, count: Int, out: Long, size: Long): Int = "CryptHashCertificate2"
 
-def digest(data: String): String = withName("SHA256", (algorithm) => {
+export def digest(data: String): String = withName("SHA256", (algorithm) => {
   val lengthInBytes = String#byteLength(data)
   withBuffer(long(lengthInBytes) + 40L, (out) => {
     __pokeWord(out + 32L, 32L)
@@ -108,9 +108,38 @@ def digest(data: String): String = withName("SHA256", (algorithm) => {
   })
 })
 
-def formatBytes(bytes: Long): String = {
+export def formatBytes(bytes: Long): String = {
   val unit = if(bytes >= 1073741824L) 1073741824L else 1048576L
   val suffix = if(unit == 1073741824L) "GB" else "MB"
   val tenths = (bytes * 10L + unit - 1L) / unit
   "#{tenths / 10L}.#{tenths % 10L} #{suffix}"
+}
+
+// Compare dotted decimal fields without machine-integer overflow.
+// Custom release names have no implied order.
+private def numeric(s: String): Boolean =
+  s != "" && !s.startsWith(".") && !s.endsWith(".") && !s.contains("..") && allFrom(s, "0123456789.")
+
+private def field(parts: Array<String>, i: Int): String = {
+  if(i >= parts.size()) return "0"
+  val part = parts[i]
+  mutable start = 0
+  while(start + 1 < length(part) && substring(part, start, start + 1) == "0") start += 1
+  substring(part, start, length(part))
+}
+
+export def transition(before: String, after: String): String = {
+  if(before == after) return "repair"
+  if(!numeric(before) || !numeric(after)) return "unknown"
+  val a = Array#fromList(split(before, "."))
+  val b = Array#fromList(split(after, "."))
+  mutable i = 0
+  while(i < a.size() || i < b.size()) {
+    val x = field(a, i)
+    val y = field(b, i)
+    if(length(x) != length(y)) return if(length(x) < length(y)) "upgrade" else "downgrade"
+    if(x != y) return if(x < y) "upgrade" else "downgrade"
+    i += 1
+  }
+  "repair"
 }

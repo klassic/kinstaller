@@ -27,7 +27,7 @@ extern "kernel32.dll" def fsFlush(handle: Long): Int = "FlushFileBuffers"
 extern "kernel32.dll" def fsChangeDir(path: Long): Int = "SetCurrentDirectoryW"
 extern "shlwapi.dll" def fsIsEmpty(path: Long): Int = "PathIsDirectoryEmptyW"
 
-def emptyFolder(path: String): Boolean = withName(path, (name) => fsIsEmpty(name) != 0)
+export def emptyFolder(path: String): Boolean = withName(path, (name) => fsIsEmpty(name) != 0)
 
 private def memory(size: Long): Long = {
   val ptr = fsAlloc(64, size)
@@ -35,13 +35,13 @@ private def memory(size: Long): Long = {
   ptr
 }
 
-def freeWide(ptr: Long): Unit = {
+export def freeWide(ptr: Long): Unit = {
   fsFree(ptr)
   ()
 }
 
 // Caller owns the returned buffer. Fail closed on malformed or truncated names.
-def wide(text: String): Long = {
+export def wide(text: String): Long = {
   if(text.contains("\u0000")) __fail("名前に無効な文字が含まれています。")
   val size = String#byteLength(text)
   val bytes = memory(long(size) + 1L)
@@ -56,7 +56,7 @@ def wide(text: String): Long = {
   } cleanup freeWide(bytes)
 }
 
-def fromWide(ptr: Long): String = {
+export def fromWide(ptr: Long): String = {
   val count = fsUtf8(65001, 128, ptr, -1, 0L, 0, 0L, 0L)
   if(count == 0) __fail("文字列を UTF-8 に変換できません。")
   val bytes = memory(long(count))
@@ -66,12 +66,12 @@ def fromWide(ptr: Long): String = {
   } cleanup freeWide(bytes)
 }
 
-def withName(path: String, use: (Long) => 'a): 'a = {
+export def withName(path: String, use: (Long) => 'a): 'a = {
   val name = wide(path)
   use(name) cleanup freeWide(name)
 }
 
-def withBuffer(size: Long, use: (Long) => 'a): 'a = {
+export def withBuffer(size: Long, use: (Long) => 'a): 'a = {
   val ptr = memory(size)
   use(ptr) cleanup freeWide(ptr)
 }
@@ -90,7 +90,7 @@ private def fileError(code: Int, path: String): 'a = {
 }
 
 // 0 = absent, 1 = plain file, 2 = directory, 3 = reparse point (never follow).
-def pathKind(path: String): Int = withName(path, (name) => {
+export def pathKind(path: String): Int = withName(path, (name) => {
   val attrs = fsAttributes(name)
   if(attrs == -1) {
     val code = fsError()
@@ -100,53 +100,53 @@ def pathKind(path: String): Int = withName(path, (name) => {
   else 1
 })
 
-def makeFolder(path: String): Unit = withName(path, (name) => {
+export def makeFolder(path: String): Unit = withName(path, (name) => {
   if(fsMake(name, 0L) == 0) fileError(fsError(), path)
 })
 
-def deleteFolder(path: String): Unit = withName(path, (name) => {
+export def deleteFolder(path: String): Unit = withName(path, (name) => {
   if(pathKind(path) != 2) __fail("通常のフォルダーではありません。\n#{path}")
   if(fsRemove(name) == 0) fileError(fsError(), path)
 })
 
-def deleteFile(path: String): Unit = withName(path, (name) => {
+export def deleteFile(path: String): Unit = withName(path, (name) => {
   if(pathKind(path) != 1) __fail("通常のファイルではありません。\n#{path}")
   if(fsDelete(name) == 0) fileError(fsError(), path)
 })
 
-def moveNew(source: String, target: String): Unit = withName(source, (src) =>
+export def moveNew(source: String, target: String): Unit = withName(source, (src) =>
   withName(target, (dst) => {
     // No replacement and no fallback to copy/delete across volumes.
     if(fsMove(src, dst, 0) == 0) fileError(fsError(), target)
   }))
 
-def exePath(): String = withBuffer(65536L, (ptr) => {
+export def exePath(): String = withBuffer(65536L, (ptr) => {
   val size = fsModule(0L, ptr, 32768)
   if(size == 0 || size >= 32768) __fail("実行ファイルの場所を取得できません。")
   fromWide(ptr)
 })
 
-def exeFolder(): String = {
+export def exeFolder(): String = {
   val path = exePath()
   val i = String#byteLastIndexOf(path, "\\")
   if(i < 0) __fail("実行ファイルのフォルダーを取得できません。")
   String#byteSlice(path, 0, if(i == 2) 3 else i)
 }
 
-def knownFolder(csidl: Int): String = withBuffer(520L, (ptr) => {
+export def knownFolder(csidl: Int): String = withBuffer(520L, (ptr) => {
   if(fsFolder(0L, csidl, 0L, 0, ptr) != 0) __fail("ユーザーフォルダーを取得できません。")
   fromWide(ptr)
 })
 
-def localAppData(): String = knownFolder(28)
+export def localAppData(): String = knownFolder(28)
 
-def freeBytes(path: String): Long = withName(path, (name) =>
+export def freeBytes(path: String): Long = withName(path, (name) =>
   withBuffer(8L, (ptr) => {
     if(fsSpace(name, ptr, 0L, 0L) == 0) fileError(fsError(), path)
     __peekWord(ptr)
   }))
 
-def readBytes(path: String, limit: Int = 536870912): String = withName(path, (name) => {
+export def readBytes(path: String, limit: Int = 536870912): String = withName(path, (name) => {
   // GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
   val handle = fsOpen(name, 2147483648L, 1, 0L, 3, 2097152, 0L)
   if(handle == -1L) fileError(fsError(), path)
@@ -169,7 +169,9 @@ def readBytes(path: String, limit: Int = 536870912): String = withName(path, (na
   }) cleanup { fsClose(handle) }
 })
 
-def writeNew(path: String, data: String): Unit = withName(path, (name) => {
+export def writeNew(path: String, data: String): Unit = writeChunks(path, data, (count) => ())
+
+export def writeChunks(path: String, data: String, progress: (Int) => Unit): Unit = withName(path, (name) => {
   // GENERIC_WRITE, no sharing, CREATE_NEW. A collision never truncates a file.
   val handle = fsOpen(name, 1073741824L, 0, 0L, 1, 128, 0L)
   if(handle == -1L) fileError(fsError(), path)
@@ -186,6 +188,7 @@ def writeNew(path: String, data: String): Unit = withName(path, (name) => {
         val done = int(__peekWord(buf))
         if(done == 0) __fail("ファイルへの書き込みが中断されました。\n#{path}")
         pos += done
+        if(pos < size) progress(pos)
       }
     })
     if(fsFlush(handle) == 0) fileError(fsError(), path)
@@ -198,7 +201,7 @@ def writeNew(path: String, data: String): Unit = withName(path, (name) => {
 
 // Renaming alone can succeed even when Windows cannot remove an active
 // program. Test GENERIC_WRITE | DELETE without changing its contents.
-def assertNotInUse(path: String): Unit = withName(path, (name) => {
+export def assertNotInUse(path: String): Unit = withName(path, (name) => {
   if(pathKind(path) != 1) __fail("通常のファイルではありません。\n#{path}")
   val handle = fsOpen(name, 1073807360L, 0, 0L, 3, 2097152, 0L)
   if(handle == -1L) {
@@ -211,14 +214,14 @@ def assertNotInUse(path: String): Unit = withName(path, (name) => {
 
 // Windows holds the process's working directory open even after all its
 // files are gone. Release it before uninstalling a program.
-def leaveAppFolder(): Unit = withName(localAppData(), (path) => {
+export def leaveAppFolder(): Unit = withName(localAppData(), (path) => {
   if(fsChangeDir(path) == 0) __fail("作業フォルダーを変更できません。")
 })
 
 // A running image cannot be deleted. Move only this uninstaller out of the
 // installation folder, leaving a uniquely named file for Windows Temp
 // cleanup. If the app is on a different volume, leave it in place.
-def deleteSelf(): Boolean = attempt(() => {
+export def deleteSelf(): Boolean = attempt(() => {
   val path = exePath()
   val temp = localAppData() + "\\Temp"
   if(!toLowerCase(path).endsWith("\\uninstall.exe") || pathKind(temp) != 2) false

@@ -1,3 +1,4 @@
+import command.{command}
 import bundle.{product}
 import wizard.{showWizard}
 import engine.{install, requiredBytes}
@@ -5,5 +6,8 @@ import engine.{install, requiredBytes}
 val app = product()
 val payload = Dir#embedded("payload")
 val remover = FileInput#embedded("Uninstall.exe")
-showWizard(app, false, requiredBytes(payload, remover, app), (root, expected, desktop, report) =>
-  install(app, payload, remover, root, expected, desktop, report))
+val terms = FileInput#embedded("terms.txt")
+def apply(root: String, expected: String, desktop: Boolean, report: (Int, String) => Boolean): String =
+  install(app, payload, remover, root, expected, desktop, report)
+command(app, false, terms, apply)
+showWizard(app, false, requiredBytes(payload, remover, app), apply, terms)

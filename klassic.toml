@@ -1,6 +1,6 @@
 [package]
 name = "KInstaller"
-klassic = "0.14"
+klassic = "0.17"
 directory = "src"
 main = "src/main.kl"
 windowed = true

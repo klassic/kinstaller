@@ -39,6 +39,14 @@ try {
     Test-RejectedBuild 'separate from' @{Output = $app}
     if ([IO.File]::ReadAllText($app) -ne 'bad') { throw 'Entry was overwritten.' }
     [IO.File]::WriteAllText($app, 'MZ')
+    Test-RejectedBuild 'Incomplete PE'
+    $json = Join-Path $work 'bad.json'
+    [IO.File]::WriteAllText($json, '{"Versionn":"2.0"}')
+    Test-RejectedBuild 'Unknown or invalid setting' @{Config=$json}
+    [IO.File]::WriteAllText($json, '{}')
+    Test-RejectedBuild 'replace a build input' @{LicenseFile=$setup}
+    [IO.File]::Copy($Compiler, $app, $true)
+    Test-RejectedBuild 'replace the compiler' @{Output = $Compiler}
     foreach ($name in 'Uninstall.exe', '.kinstaller', 'LICENSE-Klassic.txt') {
         $path = Join-Path $dist $name
         [IO.Directory]::CreateDirectory($path) | Out-Null

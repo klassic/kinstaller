@@ -1,0 +1,9 @@
+{
+  "AppId": "org.example.notes",
+  "Name": "メモ帳",
+  "Publisher": "Example",
+  "Version": "1.2.0",
+  "SourceDir": "dist",
+  "Entry": "Notes.exe",
+  "Output": "release/Notes-Setup.exe"
+}

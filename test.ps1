@@ -18,6 +18,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Failed: $($test.Name) ($LASTEXITCODE)" }
     }
     & .\tests\build.ps1 -Compiler $Compiler
+    & .\tests\quiet.ps1 -Compiler $Compiler
     if (!$SkipGui) { & .\tests\gui.ps1 -Compiler $Compiler }
 } finally {
     Pop-Location

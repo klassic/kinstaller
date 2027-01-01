@@ -2,34 +2,12 @@ module wizard
 
 import std.gui
 import std.result.{attempt}
-import manifest.{Product, formatBytes, childPath}
-import files.{localAppData, exeFolder}
+import manifest.{Product, formatBytes, childPath, transition}
+import files.{localAppData, exeFolder, pathKind, emptyFolder}
 import shell.{installedPath, hasDesktop, registeredHash, registeredVersion, launchApp}
-import engine.{spaceAt}
+import engine.{spaceAt, existingParent, uninstall}
 
-// std.gui's top-level window has a maximize button and sizing border on
-// Windows. At startup only this thread's single setup window is overlapped.
-// Leave the caption, system menu and minimize button intact.
-extern "kernel32.dll" def setupThread(): Int = "GetCurrentThreadId"
-extern "user32.dll" def setupWindows(thread: Int, visit: (Long, Long) => Int, data: Long): Int = "EnumThreadWindows"
-extern "user32.dll" def setupStyle(handle: Long, index: Int): Int = "GetWindowLongW"
-extern "user32.dll" def setSetupStyle(handle: Long, index: Int, style: Int): Int = "SetWindowLongW"
-extern "user32.dll" def refreshFrame(handle: Long, after: Long, x: Int, y: Int, w: Int, h: Int, flags: Int): Int = "SetWindowPos"
-
-private def dialogFrame(): Unit = {
-  setupWindows(setupThread(), (handle, data) => {
-    val style = setupStyle(handle, -16)
-    if((style & 0xCF0000) == 0xCF0000) {
-      setSetupStyle(handle, -16, style ^ 0x50000)
-      // SWP_FRAMECHANGED without moving, resizing or activating the window.
-      refreshFrame(handle, 0L, 0, 0, 0, 0, 55)
-      0
-    } else 1
-  }, 0L)
-  ()
-}
-
-private def fitted(words: String, width: Int, size: Int, bold: Boolean): String = {
+def fitted(words: String, width: Int, size: Int, bold: Boolean): String = {
   if(textWidth(words, size, bold) <= width) return words
   mutable low = 0
   mutable high = length(words)
@@ -42,13 +20,16 @@ private def fitted(words: String, width: Int, size: Int, bold: Boolean): String 
 }
 
 // The right-hand page changes while the illustration and commands stay put.
-def showWizard(app: Product, removing: Boolean, needed: Long,
-               apply: (String, String, Boolean, (Int, String) => Boolean) => String): Unit = {
+export def showWizard(app: Product, removing: Boolean, needed: Long,
+  apply: (String, String, Boolean, (Int, String) => Boolean) => String, terms: String = ""): Unit = {
   val previous = installedPath(app.id)
   val expected = registeredHash(app.id)
   val version = registeredVersion(app.id)
   val update = !removing && previous != ""
-  val action = if(removing) "アンインストール" else if(!update) "インストール" else if(version == app.version) "再インストール" else "バージョン変更"
+  val change = transition(version, app.version)
+  val action = if(removing) "アンインストール" else if(!update) "インストール"
+    else if(change == "repair") "修復" else if(change == "upgrade") "更新"
+    else if(change == "downgrade") "旧版に戻す" else "バージョン変更"
   val location =
     if(removing) exeFolder()
     else if(update) previous
@@ -59,12 +40,12 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
   val margin = 32
   val artWidth = 198
   val win = window(app.name + " " + headingText, artWidth + 2 * margin + pageWidth, 419).padding(0).spacing(0).background("card")
-  dialogFrame()
+  setResizable(win, false)
   val body = row(win).spacing(0).grow()
   image(body, embeddedPicture(FileInput#embedded("assets/setup.png")), artWidth, 352).align("fill")
   val content = column(body).padding(margin).spacing(22).grow()
   val identity = column(content).spacing(7)
-  val suffix = " の" + action
+  val suffix = if(action == "旧版に戻す") " を旧版に戻す" else " の" + action
   val name = fitted(app.name, pageWidth - 8 - textWidth(suffix, 18, true), 18, true)
   label(identity, name + suffix).font(18, true).tooltip(app.name)
   val versionInfo = if(update && version != app.version) version + "  →  " + app.version else app.version
@@ -89,14 +70,23 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
   setVisible(desktop, !removing)
   val info =
     if(removing) "アプリとショートカットを削除します。追加したファイルや、内容を変更したファイルは残ります。"
+    else if(update && change == "repair") "欠けたファイルとショートカットを復元します。"
+    else if(update && change == "downgrade") "旧版では新しい形式のデータを開けない場合があります。"
     else if(update) "アプリを終了してから「" + action + "」を押してください。"
     else "スタート メニューには自動で追加されます。"
   val hintLine = row(choices).spacing(0)
   if(!removing && !update) spacer(hintLine).width(26)
-  paragraph(hintLine, info).grow().color(if(removing) "text" else "muted")
+  val hintText = paragraph(hintLine, info).grow().color(if(removing) "text" else "muted")
+
+  val agreement = column(content).spacing(10)
+  label(agreement, "使用許諾契約書").font(12, true)
+  val contract = textArea(agreement, terms).height(142)
+  setReadOnly(contract, true)
+  setAccessibleName(contract, "使用許諾契約書")
+  setVisible(agreement, false)
 
   val working = column(content).spacing(15)
-  label(working, if(update && version != app.version) "バージョンを変更しています…" else action + "しています…").font(14, true)
+  val activity = label(working, if(update && version != app.version) "バージョンを変更しています…" else action + "しています…").font(14, true)
   val statusLine = row(working).spacing(12)
   val status = label(statusLine, "").grow().font(10, false).color("muted")
   val percent = label(statusLine, "").font(11, true)
@@ -107,7 +97,7 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
   val check = canvas(resultLine, 28, 28)
   fillOval(check, 1, 1, 26, 26, "#108547")
   drawIcon(check, "check", 4, 4, 20, "#FFFFFF")
-  label(resultLine, action + "が完了しました").font(14, true)
+  val outcome = label(resultLine, if(change == "downgrade" && update) "旧版に戻しました" else action + "が完了しました").font(14, true)
   val detail = paragraph(done, "").font(11, false)
   val reveal = link(done, "インストール先を開く", () => {
     if(!openDocument(text(path))) alertError(win, "フォルダーを開けませんでした。", text(path))
@@ -121,9 +111,14 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
   icon(scope, "user", 17).color("muted")
   label(scope, "現在のユーザーのみ").color("muted")
   spacer(actions)
-  val commit = button(actions, action).minWidth(136).height(34)
+  val maintenance = button(actions, "アンインストール…").minWidth(158).height(34)
+  setVisible(maintenance, update && version == app.version)
+  val prompt = if(terms == "") action else "使用許諾の確認へ"
+  val commit = button(actions, prompt).minWidth(if(terms == "") 136 else 175).height(34)
   if(removing) commit.danger() else commit.primary()
   val cancel = button(actions, "キャンセル").minWidth(116).height(34)
+  mutable reading = false
+  mutable deleting = removing
   mutable busy = false
   mutable stopped = false
   mutable complete = false
@@ -144,13 +139,18 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
       }
     }
   }
-  def changeFolder(): Unit = if(!busy && !complete && !update && !removing) {
-    openFolder(win) match {
+  def changeFolder(): Unit = if(!busy && !reading && !complete && !update && !removing) {
+    val initial = attempt(() => existingParent(text(path))) match {
+      case Ok(folder) => folder
+      case Err(_) => localAppData()
+    }
+    openFolder(win, initial) match {
       case None => ()
       case Some(parent) => {
         val destination = if(toLowerCase(parent).endsWith("\\" + toLowerCase(app.id))) parent else childPath(parent, app.id)
         setText(path, destination)
         setTooltip(path, destination)
+        setText(hintText, info)
         refreshSpace()
       }
     }
@@ -160,6 +160,14 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
       stopped = true
       setEnabled(cancel, false)
       setText(cancel, "中止しています…")
+    } else if(reading) {
+      reading = false
+      setVisible(agreement, false)
+      setVisible(options)
+      setVisible(maintenance, update && version == app.version)
+      setText(commit, prompt)
+      setText(cancel, "キャンセル")
+      focus(commit)
     } else close(win)
   }
   def report(progress: Int, message: String): Boolean = {
@@ -174,31 +182,55 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
     complete = true
     setValue(bar, 100)
     setVisible(working, false)
-    setText(detail, if(warning != "") warning else if(removing) "このウィンドウを閉じてください。" else "スタート メニューからいつでも起動できます。")
+    setText(detail, if(warning != "") warning else if(deleting) "このウィンドウを閉じてください。" else "スタート メニューからいつでも起動できます。")
+    setVisible(reveal, !deleting)
     setVisible(done)
     setText(cancel, "閉じる")
-    if(!removing) {
+    if(!deleting) {
       setText(commit, "起動する")
       setVisible(commit)
       focus(commit)
     } else focus(cancel)
   }
-  def begin(): Unit = if(!busy) {
+  def begin(remove: Boolean): Unit = if(!busy) {
     if(complete) {
-      if(!removing) {
+      if(!deleting) {
         attempt(() => launchApp(text(path), app.entry)) match {
           case Ok(_) => close(win)
           case Err(message) => alertError(win, "起動できませんでした。", message)
         }
       }
+    } else if(!remove && terms != "" && !reading) {
+      reading = true
+      setVisible(options, false)
+      setVisible(maintenance, false)
+      setVisible(agreement)
+      setText(commit, if(change == "downgrade" && update) "同意して旧版に戻す" else "同意して" + action)
+      setText(cancel, "戻る")
+      focus(contract)
     } else {
+      if(remove && !removing && !confirmDanger(win, "アプリをアンインストールしますか？", "追加・変更したファイルは残ります。\n" + text(path), "アンインストール", "戻る")) return ()
+      if(!remove && update && (change == "downgrade" || change == "unknown") &&
+         !confirmDanger(win, "バージョンを変更しますか？", version + " → " + app.version + "\nデータの互換性を確認してから続行してください。", "変更する", "キャンセル")) return ()
+      deleting = remove
+      reading = false
+      setVisible(maintenance, false)
+      setVisible(agreement, false)
+      setText(cancel, "キャンセル")
+      if(remove) {
+        setText(activity, "アンインストールしています…")
+        setText(outcome, "アンインストールが完了しました")
+      } else if(update && version == app.version) {
+        setText(activity, "修復しています…")
+        setText(outcome, "修復が完了しました")
+      }
       busy = true
       stopped = false
       setVisible(options, false)
       setVisible(commit, false)
       setVisible(working)
       focus(cancel)
-      attempt(() => apply(text(path), expected, isChecked(desktop), report)) match {
+      attempt(() => if(remove && !removing) uninstall(app, text(path), expected, report, true) else apply(text(path), expected, isChecked(desktop), report)) match {
         case Ok(warning) => {
           busy = false
           finish(warning)
@@ -207,20 +239,41 @@ def showWizard(app: Product, removing: Boolean, needed: Long,
           busy = false
           setVisible(working, false)
           setVisible(options)
+          setVisible(maintenance, update && version == app.version)
+          setText(commit, prompt)
           setVisible(commit)
           setText(cancel, "キャンセル")
           setEnabled(cancel, true)
           if(stopped && message == "キャンセルしました。") close(win)
-          else alertError(win, action + "できませんでした。", message)
+          else alertError(win, if(remove) "アンインストールできませんでした。" else "セットアップを完了できませんでした。", message)
         }
       }
     }
   }
 
+  // Keep user files isolated. Never merge binaries into a populated directory.
+  if(!update && !removing) {
+    attempt(() => {
+      existingParent(location)
+      if(pathKind(location) == 2 && !emptyFolder(location)) {
+        mutable index = 2
+        mutable alternative = childPath(localAppData(), "Programs\\" + app.id + " (2)\\" + app.id)
+        while(index < 100 && existingParent(alternative) == alternative && !emptyFolder(alternative)) {
+          index += 1
+          alternative = childPath(localAppData(), "Programs\\" + app.id + " (#{index})\\" + app.id)
+        }
+        setText(path, alternative)
+        setTooltip(path, alternative)
+        setText(hintText, "以前のファイルを残すため、別の場所を選びました。")
+      }
+    })
+    ()
+  }
   refreshSpace()
   onClick(browse, changeFolder)
   onClick(cancel, leave)
-  onClick(commit, begin)
+  onClick(commit, () => begin(removing))
+  onClick(maintenance, () => begin(true))
   onClose(win, leave)
   if(!removing && !update) shortcut(win, "Alt+B", changeFolder)
   shortcut(win, "Escape", leave)

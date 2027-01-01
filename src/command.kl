@@ -1,0 +1,99 @@
+module command
+
+import manifest.{Product, childPath, transition}
+import files.{localAppData, exeFolder, withName, withBuffer}
+import shell.{installedPath, registeredVersion, registeredHash, hasDesktop}
+import engine.{uninstall}
+import std.result.{attempt}
+
+extern "kernel32.dll" def createLog(name: Long, access: Long, share: Int, attrs: Long, mode: Int, flags: Int, template: Long): Long = "CreateFileW"
+extern "kernel32.dll" def appendLog(handle: Long, data: Long, size: Int, count: Long, offset: Long): Int = "WriteFile"
+extern "kernel32.dll" def closeLog(handle: Long): Int = "CloseHandle"
+extern "user32.dll" def usageBox(owner: Long, text: Long, caption: Long, style: Int): Int = "MessageBoxW"
+
+def logLine(handle: Long, line: String): Unit = if(handle != 0L) {
+  val data = line + "\r\n"
+  val n = String#byteLength(data)
+  withBuffer(long(n) + 8L, (buf) => {
+    __pokeText(buf + 8L, data, 0, n)
+    if(appendLog(handle, buf + 8L, n, buf, 0L) == 0 || int(__peekWord(buf)) != n) __fail("ログを書き込めません。")
+    ()
+  })
+}
+
+def execute(app: Product, standalone: Boolean, terms: String,
+            apply: (String, String, Boolean, (Int, String) => Boolean) => String): Int = {
+  val options = Array#fromList(CommandLine#args())
+  mutable flags: Set<String> = %()
+  mutable log = ""
+  mutable i = 0
+  while(i < options.size()) {
+    val flag = toLowerCase(options[i])
+    if(Set#contains(flags, flag)) return 87
+    flags = Set#add(flags, flag)
+    if(flag == "/log") {
+      i += 1
+      if(i >= options.size() || !toLowerCase(options[i]).endsWith(".log")) return 87
+      log = options[i]
+    } else if(flag != "/quiet" && flag != "/uninstall" && flag != "/repair" && flag != "/acceptlicense" && flag != "/desktop") return 87
+    i += 1
+  }
+  val remove = standalone || Set#contains(flags, "/uninstall")
+  val repair = Set#contains(flags, "/repair")
+  val accept = Set#contains(flags, "/acceptlicense")
+  val desktop = Set#contains(flags, "/desktop")
+  if(!Set#contains(flags, "/quiet") || (remove && (repair || accept || desktop))) return 87
+  val handle = if(log == "") 0L else withName(log, (name) => createLog(name, 1073741824L, 1, 0L, 1, 128, 0L))
+  if(handle == -1L) return 1622
+  {
+    logLine(handle, "KInstaller 0.2.0  " + app.id + "  " + app.version)
+    val expected = registeredHash(app.id)
+    val previous = installedPath(app.id)
+    val before = registeredVersion(app.id)
+    val root = if(standalone) exeFolder() else if(previous != "") previous else childPath(localAppData(), "Programs\\" + app.id)
+    logLine(handle, root)
+    if((repair || remove) && previous == "") {
+      logLine(handle, "1605: インストールされていません。")
+      return 1605
+    }
+    if(!remove && terms != "" && !accept) {
+      logLine(handle, "87: 使用許諾の確認が必要です。")
+      return 87
+    }
+    if(previous != "" && before != app.version && (remove || repair || transition(before, app.version) != "upgrade")) {
+      logLine(handle, "1638: バージョンを確認してください。現在 " + before)
+      return 1638
+    }
+    def report(percent: Int, message: String): Boolean = {
+      logLine(handle, "#{percent}%  " + message)
+      true
+    }
+    attempt(() => if(remove) uninstall(app, root, expected, report, !standalone)
+      else apply(root, expected, desktop || (previous != "" && hasDesktop(app.id)), report)) match {
+      case Ok(warning) => {
+        logLine(handle, "100%  OK  " + warning)
+        0
+      }
+      case Err(message) => {
+        logLine(handle, "1603: " + message)
+        1603
+      }
+    }
+  } cleanup { if(handle != 0L) { closeLog(handle); () } }
+}
+
+export def command(app: Product, standalone: Boolean, terms: String,
+                   apply: (String, String, Boolean, (Int, String) => Boolean) => String): Unit = {
+  val options = CommandLine#args()
+  if(options.isEmpty()) return ()
+  if(options == ["/?"] || options == ["/help"]) {
+    val usage = if(standalone) "Uninstall.exe /quiet [/log file.log]" else "Setup.exe /quiet [/repair | /uninstall] [/desktop] [/acceptlicense] [/log file.log]"
+    withName(usage, (body) => withName(app.name + "  |  KInstaller 0.2.0", (title) => usageBox(0L, body, title, 64)))
+    Process#exit(0)
+  }
+  val code = attempt(() => execute(app, standalone, terms, apply)) match {
+    case Ok(status) => status
+    case Err(_) => 1603
+  }
+  Process#exit(code)
+}

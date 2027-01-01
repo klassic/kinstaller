@@ -9,9 +9,9 @@ import std.list.{reverse}
 
 // A transaction keeps the names it actually created, and moves old files
 // aside on the same volume. Never enumerate or recursively delete a tree.
-record Moved { path: String; backup: String }
-record Written { path: String; hash: String }
-record Changes {
+export record Moved { path: String; backup: String }
+export record Written { path: String; hash: String }
+export record Changes {
   created: Array<Written>
   folders: Array<String>
   moved: Array<Moved>
@@ -22,7 +22,7 @@ record Changes {
 private def journal(root: String): Changes =
   Changes { created = Array#empty(); folders = Array#empty(); moved = Array#empty(); root; scratch = childPath(root, ".rollback-" + uuid()) }
 
-def requiredBytes(payload: Map<String, String>, uninstaller: String, app: Product): Long = {
+export def requiredBytes(payload: Map<String, String>, uninstaller: String, app: Product): Long = {
   mutable total = long(String#byteLength(uninstaller)) + long(String#byteLength(app.description)) + 8192L
   foreach((name, data) in payload) total += long(String#byteLength(data)) + 4096L
   total
@@ -39,7 +39,7 @@ private def unsafeFolder(path: String): 'a =
 
 // Validate every ancestor. A final component check alone would miss a
 // junction inserted anywhere between the drive root and a managed file.
-def existingParent(path: String): String = {
+export def existingParent(path: String): String = {
   if(length(path) < 4 || substring(path, 1, 3) != ":\\" || !"ABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(toUpperCase(substring(path, 0, 1)))) unsafeFolder(path)
   mutable current = substring(path, 0, 3)
   mutable found = current
@@ -64,17 +64,17 @@ private def ensureFolder(changes: Changes, path: String): Unit = {
   } else if(kind != 2) unsafeFolder(path)
 }
 
-def spaceAt(root: String, fresh: Boolean): Long = {
+export def spaceAt(root: String, fresh: Boolean): Long = {
   val found = existingParent(root)
   if(fresh && found == root && !emptyFolder(root))
     __fail("同名のフォルダーにファイルがあります。「変更」で別の場所を選んでください。")
   freeBytes(found)
 }
 
-private def installFile(changes: Changes, path: String, data: String, hash: String): Unit = {
+private def installFile(changes: Changes, path: String, data: String, hash: String, progress: (Int) => Unit): Unit = {
   ensureFolder(changes, parentPath(path))
   if(pathKind(path) != 0) __fail("同名のファイルがあるため、上書きせずに中止しました。\n" + path)
-  writeNew(path, data)
+  writeChunks(path, data, progress)
   changes.created.push(Written { path; hash })
   ()
 }
@@ -143,8 +143,10 @@ private def verifySource(app: Product, root: String, expected: String): Unit = {
   if(!toLowerCase(root).endsWith("\\" + toLowerCase(app.id))) unsafeFolder(root)
 }
 
-private def previous(app: Product, root: String, expected: String): (Product, String) = {
-  val data = readBytes(childPath(root, ".kinstaller"), 16777216)
+private def previous(app: Product, root: String, expected: String, fallback: String = ""): (Product, String) = {
+  val index = childPath(root, ".kinstaller")
+  // Only an exact copy of the registered receipt can stand in for a missing one.
+  val data = if(pathKind(index) == 0) fallback else readBytes(index, 16777216)
   if(digest(data) != expected) __fail("インストール情報が壊れているため、既存のファイルを変更できません。")
   val (old, hash) = parseReceipt(data)
   if(old.id != app.id) __fail("別のアプリがインストールされています。")
@@ -172,7 +174,7 @@ private def stageOld(changes: Changes, app: Product, root: String, removing: Boo
     }
     done += 1
   }
-  saveOld(changes, childPath(root, ".kinstaller"))
+  if(pathKind(childPath(root, ".kinstaller")) != 0) saveOld(changes, childPath(root, ".kinstaller"))
   preserved
 }
 
@@ -191,12 +193,19 @@ private def exclusive(id: String, action: () => String): String =
     } cleanup { closeLock(lock) }
   })
 
-def install(app: Product, payload: Map<String, String>, uninstaller: String, root: String, expected: String,
+export def install(app: Product, payload: Map<String, String>, uninstaller: String, root: String, expected: String,
             desktop: Boolean, report: (Int, String) => Boolean): String = exclusive(app.id, () => {
   checkProgress(report, 1, "インストール先を確認しています…")
   verifySource(app, root, expected)
   if(spaceAt(root, expected == "") < requiredBytes(payload, uninstaller, app)) __fail("空き容量が不足しています。別のドライブを選んでください。")
   if(Map#size(payload) != Map#size(app.hashes)) __fail("配布ファイルが不足しています。")
+  // Detect damaged media before moving anything from a working installation.
+  mutable total = 0L
+  foreach((name, hash) in app.hashes) {
+    checkProgress(report, 3, "配布ファイルを確認しています…  " + name)
+    if(!Map#containsKey(payload, name) || digest(payload[name]) != hash) __fail("配布ファイルが破損しています。\n" + name)
+    total += long(String#byteLength(payload[name])) + 1L
+  }
   val data = receipt(app, uninstaller)
   val receiptHash = digest(data)
   val changes = journal(root)
@@ -204,7 +213,7 @@ def install(app: Product, payload: Map<String, String>, uninstaller: String, roo
     // If the whole directory was manually removed, there is nothing to
     // replace. Still require the original registry identity and location.
     if(expected != "" && pathKind(root) != 0) {
-      val (old, hash) = previous(app, root, expected)
+      val (old, hash) = previous(app, root, expected, data)
       val path = childPath(root, "Uninstall.exe")
       if(pathKind(path) != 0) {
         if(digest(readBytes(path)) != hash) __fail("アンインストーラーが変更されています。")
@@ -213,39 +222,46 @@ def install(app: Product, payload: Map<String, String>, uninstaller: String, roo
       stageOld(changes, old, root, false, report)
       ()
     }
-    mutable done = 0
+    mutable copied = 0L
     val start = if(expected == "") 5 else 40
     foreach((name, hash) in app.hashes) {
-      checkProgress(report, start + (83 - start) * done / Map#size(app.hashes), "コピーしています…  " + name)
       val bytes = payload[name]
-      if(digest(bytes) != hash) __fail("配布ファイルが破損しています。\n" + name)
       val path = childPath(root, name)
+      def progress(pos: Int): Unit = {
+        val percent = start + int(long(83 - start) * (copied + long(pos)) / total)
+        checkProgress(report, percent, "コピーしています…  " + name)
+      }
+      progress(0)
       existingParent(parentPath(path))
-      installFile(changes, path, bytes, hash)
-      done += 1
+      installFile(changes, path, bytes, hash, progress)
+      copied += long(String#byteLength(bytes)) + 1L
     }
     checkProgress(report, 84, "アンインストーラーを準備しています…")
-    installFile(changes, childPath(root, "Uninstall.exe"), uninstaller, digest(uninstaller))
-    installFile(changes, childPath(root, ".kinstaller"), data, receiptHash)
+    installFile(changes, childPath(root, "Uninstall.exe"), uninstaller, digest(uninstaller), (pos) => checkProgress(report, 84, "アンインストーラーを準備しています…"))
+    installFile(changes, childPath(root, ".kinstaller"), data, receiptHash, (pos) => ())
     checkProgress(report, 93, "スタート メニューに追加しています…")
-    registerApp(app.id, app.name, app.version, app.publisher, root, app.entry, "Uninstall.exe", desktop, receiptHash)
+    registerApp(app.id, app.name, app.version, app.publisher, root, app.entry, "Uninstall.exe", desktop, receiptHash, (requiredBytes(payload, uninstaller, app) + 1023L) / 1024L)
   }) match {
     case Err(message) => __fail(message + undo(changes))
     case Ok(_) => discardOld(changes, root)
   }
 })
 
-def uninstall(app: Product, root: String, expected: String, report: (Int, String) => Boolean): String = exclusive(app.id, () => {
+export def uninstall(app: Product, root: String, expected: String, report: (Int, String) => Boolean, fromSetup: Boolean = false): String = exclusive(app.id, () => {
   checkProgress(report, 1, "インストール情報を確認しています…")
-  if(expected == "" || toLowerCase(exePath()) != toLowerCase(childPath(root, "Uninstall.exe"))) __fail("インストール先からアンインストーラーを開いてください。")
+  if(expected == "" || (!fromSetup && toLowerCase(exePath()) != toLowerCase(childPath(root, "Uninstall.exe")))) __fail("インストール先からアンインストーラーを開いてください。")
   verifySource(app, root, expected)
   existingParent(root)
-  val (old, hash) = previous(app, root, expected)
-  if(old.description != app.description || hash != digest(readBytes(exePath()))) __fail("このバージョンのアンインストーラーを確認できません。")
+  val tool = childPath(root, "Uninstall.exe")
+  val fallback = if(pathKind(childPath(root, ".kinstaller")) == 0 && pathKind(tool) == 1) receipt(app, readBytes(tool)) else ""
+  val (old, hash) = previous(app, root, expected, fallback)
+  if(old.id != app.id || old.version != app.version || (!fromSetup && old.description != app.description) ||
+      ((!fromSetup || pathKind(tool) != 0) && hash != digest(readBytes(tool)))) __fail("このバージョンのアンインストーラーを確認できません。")
   leaveAppFolder()
   val changes = journal(root)
   attempt(() => {
-    val kept = stageOld(changes, app, root, true, report)
+    if(fromSetup && pathKind(tool) != 0) saveOld(changes, tool)
+    val kept = stageOld(changes, old, root, true, report)
     checkProgress(report, 92, "スタート メニューから削除しています…")
     unregisterApp(app.id, root)
     kept
@@ -253,7 +269,7 @@ def uninstall(app: Product, root: String, expected: String, report: (Int, String
     case Err(message) => __fail(message + undo(changes))
     case Ok(kept) => {
       val warning = discardOld(changes, root)
-      if(!deleteSelf()) "終了後に Uninstall.exe を削除してください。\n" + root
+      if(!fromSetup && !deleteSelf()) "終了後に Uninstall.exe を削除してください。\n" + root
       else if(warning != "") warning
       else {
         attempt(() => deleteFolder(root)) match {

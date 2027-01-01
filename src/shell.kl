@@ -1,5 +1,7 @@
 module shell
 
+import std.time.{formatHuman}
+
 import files.{withBuffer, withName, fromWide, knownFolder, pathKind, readBytes, writeNew, deleteFile}
 import std.result.{attempt}
 import std.bytes.{bytesOf}
@@ -21,7 +23,7 @@ extern "shlwapi.dll" def streamRead(stream: Long, data: Long, size: Int): Int = 
 
 private def executable(folder: String, entry: String): String = replaceAll(folder + "\\" + entry, "/", "\\")
 
-def launchApp(folder: String, entry: String): Unit =
+export def launchApp(folder: String, entry: String): Unit =
   withName(executable(folder, entry), (file) => withName(folder, (cwd) => {
     val status = openTarget(0L, 0L, file, 0L, cwd, 1)
     if(status <= 32L) __fail("アプリを起動できませんでした。 (Windows #{status})")
@@ -112,22 +114,22 @@ private def value(id: String, field: String): String =
     }
   })))
 
-def installedPath(id: String): String =
+export def installedPath(id: String): String =
   if(value(id, "KInstallerId") == id) value(id, "InstallLocation") else ""
 
-def hasDesktop(id: String): Boolean = value(id, "KInstallerDesktop") == "1"
+export def hasDesktop(id: String): Boolean = value(id, "KInstallerDesktop") == "1"
 
-def registeredHash(id: String): String = value(id, "KInstallerReceiptHash")
+export def registeredHash(id: String): String = value(id, "KInstallerReceiptHash")
 
-def registeredVersion(id: String): String = value(id, "DisplayVersion")
+export def registeredVersion(id: String): String = value(id, "DisplayVersion")
 
 private def put(key: Long, field: String, text: String): Unit =
   withName(field, (name) => withName(text, (data) =>
     checkRegistry(setValue(key, name, 0, 1, data, (textLength(data) + 1) * 2))))
 
-private def putFlag(key: Long, field: String): Unit =
+private def putFlag(key: Long, field: String, number: Long = 1L): Unit =
   withName(field, (name) => withBuffer(8L, (data) => {
-    __pokeWord(data, 1L)
+    __pokeWord(data, number)
     checkRegistry(setValue(key, name, 0, 4, data, 4))
   }))
 
@@ -154,7 +156,7 @@ private def shortcut(name: String, desktop: Boolean): String = {
   knownFolder(if(desktop) 16 else 2) + "\\" + name + ".lnk"
 }
 
-record LinkEdit { path: String; before: String; after: String }
+export record LinkEdit { path: String; before: String; after: String }
 
 private def removeLink(edits: Array<LinkEdit>, path: String, digest: String): Unit = {
   if(pathKind(path) != 1) return ()
@@ -210,8 +212,8 @@ private def changeLinks(id: String, folder: String, apply: (Array<LinkEdit>, Boo
   }
 }
 
-def registerApp(id: String, name: String, version: String, publisher: String, folder: String,
-                entry: String, uninstaller: String, desktop: Boolean, receiptHash: String): Unit = {
+export def registerApp(id: String, name: String, version: String, publisher: String, folder: String,
+                entry: String, uninstaller: String, desktop: Boolean, receiptHash: String, estimatedKB: Long = 0L): Unit = {
   val target = executable(folder, entry)
   val link = makeLink(target, folder)
   changeLinks(id, folder, (edits, upgrade) => {
@@ -228,12 +230,15 @@ def registerApp(id: String, name: String, version: String, publisher: String, fo
       put(key, "InstallLocation", folder)
       put(key, "DisplayIcon", "\"" + target + "\",0")
       put(key, "UninstallString", "\"" + executable(folder, uninstaller) + "\"")
+      put(key, "QuietUninstallString", "\"" + executable(folder, uninstaller) + "\" /quiet")
+      put(key, "InstallDate", replaceAll(substring(formatHuman(Time#nowMillis()), 0, 10), "-", ""))
+      putFlag(key, "EstimatedSize", estimatedKB)
       putFlag(key, "NoModify")
       putFlag(key, "NoRepair")
     })
   })
 }
 
-def unregisterApp(id: String, folder: String): Unit = changeLinks(id, folder, (edits, registered) => {
+export def unregisterApp(id: String, folder: String): Unit = changeLinks(id, folder, (edits, registered) => {
   if(registered) withName(registryPath(id), (path) => checkRegistry(deleteKey(currentUser, path)))
 })
